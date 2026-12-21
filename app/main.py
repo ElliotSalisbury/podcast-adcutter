@@ -357,6 +357,21 @@ class Runner:
                 f.unlink()
 
 
+class QuietLibraries(logging.Filter):
+    """Drops chatter from HTTP and model-download libraries (they reconfigure
+    their own loggers when first imported, so setting levels isn't enough).
+    Their real warnings and errors still get through."""
+    NOISY = ("httpx", "httpcore", "urllib3", "huggingface_hub", "filelock", "faster_whisper", "werkzeug")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name.startswith(self.NOISY):
+            if record.levelno < logging.WARNING:
+                return False
+            if "unauthenticated requests to the HF Hub" in record.getMessage():
+                return False  # harmless: the model is public
+        return True
+
+
 class RingLog(logging.Handler):
     """Keeps the latest log lines for the UI."""
 
@@ -377,6 +392,9 @@ def main() -> None:
     ring = RingLog()
     ring.setFormatter(fmt_)
     logging.getLogger().addHandler(ring)
+    quiet = QuietLibraries()
+    for h in logging.getLogger().handlers:
+        h.addFilter(quiet)
 
     runner = Runner(Config.from_env())
     port = int(os.getenv("WEB_PORT", "8095"))

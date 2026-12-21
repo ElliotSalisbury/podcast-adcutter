@@ -14,6 +14,9 @@ EXPOSE 8095
 
 ENV PYTHONUNBUFFERED=1 \
     HF_HOME=/data/models \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    HF_HUB_DISABLE_PROGRESS_BARS=1 \
+    HF_HUB_VERBOSITY=error \
     DATA_DIR=/data
 
 CMD ["python", "-m", "app.main"]

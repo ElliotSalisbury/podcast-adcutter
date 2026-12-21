@@ -69,16 +69,16 @@ left alone. Run it with `DRY_RUN=true` for a week and read the log before you le
 
 ## Speed on a low-power NAS
 
-It was written for a 2-core Intel Celeron NAS with no GPU (and no AVX), where
-transcription is the slow part. It hasn't been timed on such a CPU. As a rough
-guide, expect an hour-long episode to take somewhere around 20–60 minutes with
-`tiny.en`; on a desktop PC it runs at roughly 40x real time. Episodes with ad chapters
-skip transcription entirely. The container is capped at 1.5 cores and runs at
-low priority, so DSM and Audiobookshelf playback stay responsive.
+Measured on a 2-core Intel Celeron NAS (no GPU, no AVX) with the default
+limits in `docker-compose.yml` (1.5 cores, low priority): `tiny.en` transcribed
+a 58-minute episode in 7 minutes, about **8x real time**. So a new hour-long
+episode is checked roughly 8–10 minutes after it downloads, and a backlog of
+16 hours of audio takes about 2 hours. Episodes with ad chapters skip
+transcription entirely. DSM and Audiobookshelf playback stay responsive.
 
 **Speeding up** re-encodes the whole episode after transcription. On a desktop PC
-limited to 1.5 cores a 68-minute MP3 took 48 seconds; expect several times that on
-a NAS Celeron, so a few minutes per hour of audio. Cutting takes seconds.
+limited to 1.5 cores a 68-minute MP3 took 48 seconds; expect a few minutes per
+hour of audio on a NAS Celeron (not yet measured there). Cutting takes seconds.
 
 Because of this delay, an episode can be played (or downloaded to your phone by
 your app) before it has been cleaned. Those copies keep their ads; an episode
