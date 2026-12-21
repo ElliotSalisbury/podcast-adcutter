@@ -1,0 +1,333 @@
+"""Poll Audiobookshelf for newly downloaded episodes and cut their ads.
+
+For each new episode:
+  1. If its chapters already mark ads (titles like "Ad break", "Sponsor"),
+     cut those chapters. No transcription needed.
+  2. Otherwise transcribe it locally and cut what the detector finds.
+Then the original is backed up, replaced, and Audiobookshelf rescans the item.
+
+A small web UI (app/web.py) shows what happened and can restore or re-check
+an episode; it never has to approve anything.
+"""
+from __future__ import annotations
+
+import collections
+import logging
+import os
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import detect, media
+from .abs_client import AbsClient
+from .config import Config
+from .state import State
+from .transcribe import transcribe
+
+log = logging.getLogger("adcutter")
+MODES = ("auto", "dry_run", "paused")
+ACTIONS = ("cut", "speed")
+SPEEDS = (1.5, 2.0, 2.5, 3.0, 4.0, 5.0)
+
+
+def fmt(spans: list[media.Span]) -> str:
+    return ", ".join(f"{clock(s)}-{clock(e)}" for s, e in spans) or "none"
+
+
+def clock(t: float) -> str:
+    t = int(round(t))
+    h, m, s = t // 3600, t % 3600 // 60, t % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def find_ads(path: str, cache_id: str, cfg: Config, extra_chapters=None, label: str = "",
+             on_step=lambda step: None):
+    """Decide what to cut from one file. Returns (ads, method, duration,
+    chapters, segments); segments is empty when chapters were enough."""
+    info = media.probe(path)
+    duration = media.duration_of(info)
+    chapters = media.chapters_of(info) or list(extra_chapters or [])
+    log.info("checking '%s' (%.0f min, %d chapters)", label or path, duration / 60, len(chapters))
+
+    segments: list[detect.Segment] = []
+    ads = detect.ad_chapter_spans(chapters, cfg.ad_chapter_pattern)
+    method = "chapters"
+    if ads:
+        log.info("found %d ad chapter(s); no transcription needed", len(ads))
+    else:
+        method = "transcript"
+        on_step("transcribing")
+        segments = transcribe(path, cache_id, cfg.whisper_model, cfg.whisper_language,
+                              cfg.whisper_threads, cfg.data_dir)
+        on_step("finding ads")
+        ads = detect.transcript_spans(segments, cfg.max_ad_seconds)
+        ads = media.normalize(ads, duration, cfg.merge_gap_seconds)
+        if ads and cfg.ollama_url:
+            on_step("checking with LLM")
+            ads = detect.refine_with_llm(ads, segments, cfg.ollama_url, cfg.ollama_model)
+        ads = detect.filter_lengths(detect.snap_preroll(ads), cfg.min_ad_seconds, cfg.max_ad_seconds)
+    return media.normalize(ads, duration, 0.5), method, duration, chapters, segments
+
+
+def ad_texts(ads: list[media.Span], segments: list[detect.Segment]) -> list[str]:
+    return [" ".join(sg.text for sg in segments if sg.end > s and sg.start < e) for s, e in ads]
+
+
+class Runner:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.abs = AbsClient(cfg.abs_url, cfg.abs_token)
+        self.state = State(cfg.data_dir)
+        self.data = Path(cfg.data_dir)
+        self.wake = threading.Event()
+        self.file_lock = threading.Lock()   # one file operation at a time
+        self.activity = {"state": "starting", "since": time.time()}
+        self.last_poll: float | None = None
+        self.next_poll: float | None = None
+        self.last_error = ""
+
+    # ---- settings the UI can change ----
+    @property
+    def mode(self) -> str:
+        return self.state.setting("mode") or ("dry_run" if self.cfg.dry_run else "auto")
+
+    @property
+    def action(self) -> str:
+        a = self.state.setting("ad_action") or self.cfg.ad_action
+        return a if a in ACTIONS else "cut"
+
+    @property
+    def speed(self) -> float:
+        return float(self.state.setting("ad_speed") or self.cfg.ad_speed)
+
+    def set_action(self, action: str, speed: float | None = None) -> None:
+        if action not in ACTIONS:
+            raise ValueError(action)
+        if speed is not None and not 1.0 < float(speed) <= 10.0:
+            raise ValueError(speed)
+        self.state.set_setting("ad_action", action)
+        if speed is not None:
+            self.state.set_setting("ad_speed", float(speed))
+        log.info("ads will be %s", "cut" if action == "cut" else f"sped up {self.speed:g}x")
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError(mode)
+        self.state.set_setting("mode", mode)
+        log.info("mode changed to %s", mode)
+        self.wake.set()
+
+    def excluded(self) -> set[str]:
+        return set(self.cfg.exclude_podcasts) | {t.lower() for t in self.state.setting("excluded_shows", [])}
+
+    def set_excluded(self, show: str, excluded: bool) -> None:
+        shows = set(self.state.setting("excluded_shows", []))
+        (shows.add if excluded else shows.discard)(show)
+        self.state.set_setting("excluded_shows", sorted(shows))
+        log.info("%s '%s'", "excluded" if excluded else "included", show)
+
+    def _busy(self, state: str, episode: str = "", step: str = "") -> None:
+        self.activity = {"state": state, "episode": episode, "step": step, "since": time.time()}
+
+    # ---- loop ----
+    def run_forever(self) -> None:
+        log.info("watching %s every %d min (mode: %s)", self.cfg.abs_url,
+                 self.cfg.poll_interval_seconds // 60, self.mode)
+        while True:
+            if self.mode != "paused":
+                try:
+                    self.run_once()
+                    self.last_error = ""
+                except Exception as exc:  # noqa: BLE001
+                    self.last_error = str(exc)
+                    log.exception("poll failed; will retry next round")
+            self.next_poll = time.time() + self.cfg.poll_interval_seconds
+            self._busy("paused" if self.mode == "paused" else "idle")
+            self.wake.wait(self.cfg.poll_interval_seconds)
+            self.wake.clear()
+
+    def run_once(self) -> None:
+        self._busy("checking")
+        self.last_poll = time.time()
+        self.prune_backups()
+        library_ids = self.cfg.library_ids or self.abs.podcast_library_ids()
+        cutoff = time.time() - self.cfg.max_episode_age_days * 86400
+        excluded = self.excluded()
+        todo = []
+        for lib in library_ids:
+            for ep in self.abs.recent_episodes(lib):
+                if not ep.get("audioFile"):
+                    continue
+                prev = self.state.get(ep["id"])
+                queued = bool(prev and prev["status"] == "queued")
+                added = (ep.get("addedAt") or 0) / 1000
+                if prev and not prev["podcast"]:
+                    # Rows recorded by older versions lack show details; fill them in.
+                    self.state.record(
+                        ep["id"], prev["status"], item_id=ep["libraryItemId"],
+                        title=ep.get("title", ep["id"]),
+                        podcast=((ep.get("podcast") or {}).get("metadata") or {}).get("title", ""),
+                        path=self.cfg.to_local_path(ep["audioFile"]["metadata"]["path"]), added_at=added)
+                if not queued and (added < cutoff or (prev and prev["status"] in
+                                                      ("done", "no_ads", "dry_run", "skipped_started",
+                                                       "gave_up", "restored"))):
+                    continue
+                if prev and prev["attempts"] >= self.cfg.max_attempts:
+                    if prev["status"] != "gave_up":
+                        self.state.record(ep["id"], "gave_up")
+                    continue
+                podcast = ((ep.get("podcast") or {}).get("metadata") or {}).get("title", "")
+                if podcast.lower() in excluded:
+                    continue
+                self.state.record(
+                    ep["id"], "queued" if not prev or prev["status"] != "failed" else "failed",
+                    item_id=ep["libraryItemId"], title=ep.get("title", ep["id"]), podcast=podcast,
+                    path=self.cfg.to_local_path(ep["audioFile"]["metadata"]["path"]), added_at=added)
+                todo.append(ep)
+        if not todo:
+            return
+        started = self.abs.started_episode_ids()
+        for ep in todo:
+            if self.mode == "paused":
+                log.info("paused; stopping this round")
+                return
+            title = ep.get("title", ep["id"])
+            if ep["id"] in started:
+                log.info("skipping '%s': someone has already started it", title)
+                self.state.record(ep["id"], "skipped_started")
+                continue
+            try:
+                with self.file_lock:
+                    self.process(ep)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("failed on '%s'", title)
+                self.state.record(ep["id"], "failed", error=str(exc), count_attempt=True)
+
+    def process(self, ep: dict) -> None:
+        cfg = self.cfg
+        ep_id, item_id, title = ep["id"], ep["libraryItemId"], ep.get("title", ep["id"])
+        path = cfg.to_local_path(ep["audioFile"]["metadata"]["path"])
+        self._busy("working", title, "reading file")
+        if not os.path.exists(path):
+            raise FileNotFoundError(
+                f"{path} not found. Mount the podcast folder at the same path Audiobookshelf "
+                "uses, or set ABS_PATH_PREFIX / LOCAL_PATH_PREFIX.")
+
+        extra = [media.Chapter(float(c["start"]), float(c["end"]), c.get("title", ""))
+                 for c in ep.get("chapters") or []]
+        ads, method, duration, chapters, segments = find_ads(
+            path, ep_id, cfg, extra, label=title, on_step=lambda s: self._busy("working", title, s))
+        action, speed = self.action, self.speed
+        # Never re-encode a file we can't re-encode; cutting always works.
+        if action == "speed" and Path(path).suffix.lower() not in media.ENCODERS:
+            action = "cut"
+        details = dict(method=method, duration=duration, ads=ads, ad_text=ad_texts(ads, segments), error="",
+                       action=action, speed=speed if action == "speed" else None)
+        verb = "cut" if action == "cut" else f"speed up {speed:g}x"
+        if not ads:
+            log.info("no ads found in '%s'", title)
+            self.state.record(ep_id, "no_ads", **details)
+            return
+
+        removed = sum(e - s for s, e in ads)
+        if self.mode == "dry_run":
+            log.info("[dry run] would %s %.0fs of ads in '%s': %s", verb, removed, title, fmt(ads))
+            self.state.record(ep_id, "dry_run", **details)
+            return
+
+        # Listening may have started while we were transcribing.
+        if ep_id in self.abs.started_episode_ids():
+            log.info("skipping '%s': playback started during processing", title)
+            self.state.record(ep_id, "skipped_started", **details)
+            return
+
+        self._busy("working", title, "cutting" if action == "cut" else "speeding up ads")
+        backup = self.data / "backups" / f"{ep_id}{Path(path).suffix}"
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, backup)
+        try:
+            if action == "speed":
+                media.speed_up(path, path, ads, duration, chapters, str(self.data / "work"), speed)
+            else:
+                media.cut(path, path, ads, duration, chapters, str(self.data / "work"))
+        except Exception:
+            shutil.copyfile(backup, path)  # never leave a half-written episode behind
+            raise
+        log.info("%s %.0fs of ads in '%s' (%s) via %s", "cut" if action == "cut" else f"sped up {speed:g}x",
+                 removed, title, fmt(ads), method)
+        self.state.record(ep_id, "done", backup=str(backup), **details)
+        self._rescan(item_id)
+
+    def _rescan(self, item_id: str) -> None:
+        try:
+            self.abs.scan_item(item_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rescan request failed (%s); Audiobookshelf will pick up the change on its next scan", exc)
+
+    # ---- actions from the UI ----
+    def restore(self, ep_id: str) -> None:
+        """Put the original file back and stop processing this episode."""
+        row = self.state.get(ep_id)
+        if not row or not row.get("backup") or not os.path.exists(row["backup"]):
+            raise ValueError("no backup for this episode (it may be older than BACKUP_DAYS)")
+        with self.file_lock:
+            shutil.copyfile(row["backup"], row["path"])
+        log.info("restored original of '%s'", row["title"])
+        self.state.record(ep_id, "restored")
+        self._rescan(row["item_id"])
+
+    def recheck(self, ep_id: str) -> None:
+        """Run detection again (restoring the original first if it was cut)."""
+        row = self.state.get(ep_id)
+        if not row:
+            raise ValueError("unknown episode")
+        if row["status"] == "done" and row.get("backup") and os.path.exists(row["backup"]):
+            with self.file_lock:
+                shutil.copyfile(row["backup"], row["path"])
+            self._rescan(row["item_id"])
+        self.state.record(ep_id, "queued", error="")
+        self.state.reset_attempts(ep_id)
+        log.info("queued '%s' to be checked again", row["title"])
+        self.wake.set()
+
+    def prune_backups(self) -> None:
+        cutoff = time.time() - self.cfg.backup_days * 86400
+        for f in (self.data / "backups").glob("*"):
+            if f.stat().st_mtime < cutoff:
+                f.unlink()
+
+
+class RingLog(logging.Handler):
+    """Keeps the latest log lines for the UI."""
+
+    def __init__(self, size: int = 500):
+        super().__init__()
+        self.lines: collections.deque[str] = collections.deque(maxlen=size)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(self.format(record))
+
+
+def main() -> None:
+    fmt_ = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), stream=sys.stdout,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    for noisy in ("httpx", "urllib3", "huggingface_hub", "faster_whisper", "werkzeug"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    ring = RingLog()
+    ring.setFormatter(fmt_)
+    logging.getLogger().addHandler(ring)
+
+    runner = Runner(Config.from_env())
+    port = int(os.getenv("WEB_PORT", "8095"))
+    if port:
+        from .web import serve
+        threading.Thread(target=serve, args=(runner, ring, port), daemon=True).start()
+        log.info("web UI on port %d", port)
+    runner.run_forever()
+
+
+if __name__ == "__main__":
+    main()

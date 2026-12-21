@@ -1,0 +1,29 @@
+services:
+  podcast-adcutter:
+    # Published by this repo's GitHub Actions workflow. To build it yourself
+    # instead, replace this line with:  build: .
+    image: ghcr.io/elliotsalisbury/podcast-adcutter:latest
+    container_name: podcast-adcutter
+    restart: unless-stopped
+    # Run as the same user that owns your podcast files, so replaced episodes
+    # keep working in Audiobookshelf. On Synology the first user is usually 1026,
+    # group "users" is 100. Check with: id <your-username>  (over SSH)
+    user: "1026:100"
+    env_file: .env
+    # Web UI at http://<nas-ip>:8095. It has no login: keep it on your home
+    # network (don't forward this port on your router).
+    ports:
+      - "8095:8095"
+    volumes:
+      # Mount your podcast folder at the SAME path Audiobookshelf's container
+      # uses for it (the right-hand side of its volume line). If you can't,
+      # set ABS_PATH_PREFIX / LOCAL_PATH_PREFIX in .env instead.
+      # Left: the folder on the NAS. Right: the path Audiobookshelf uses for it.
+      - /volume1/docker/audiobookshelf/podcasts:/podcasts
+      # Settings, state, Whisper model, transcripts and 7-day backups.
+      - ./data:/data
+    # Sized for a 2-core NAS. Leave room for the OS and Audiobookshelf.
+    cpus: 1.5
+    mem_limit: 1500m
+    # Lowest CPU priority, so playback and DSM always come first.
+    cpu_shares: 256

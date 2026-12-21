@@ -1,0 +1,10 @@
+.git
+.github
+.env
+data
+samples
+scan-output*
+scan
+tests
+**/__pycache__
+**/*.pyc

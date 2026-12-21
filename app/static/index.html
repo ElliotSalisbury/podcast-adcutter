@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podcast ad cutter</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1b1f24; --muted: #5f6b7a; --line: #e3e7ec;
+    --accent: #2f6fde; --accent-soft: #e8f0fd;
+    --ok: #1f8a4c; --ok-soft: #e4f4ea; --warn: #a86200; --warn-soft: #fdf1de;
+    --bad: #c23b32; --bad-soft: #fbe6e4; --neutral-soft: #eef0f3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418; --panel: #1a1e24; --text: #e6e9ed; --muted: #95a0ad; --line: #2a3038;
+      --accent: #6b9cf0; --accent-soft: #1d2a40;
+      --ok: #4cc27f; --ok-soft: #16301f; --warn: #e3a54a; --warn-soft: #33270f;
+      --bad: #f0756b; --bad-soft: #3a1a18; --neutral-soft: #242a31;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+           padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0 auto 0 0; font-weight: 650; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 24px 60px; }
+  button { font: inherit; cursor: pointer; border-radius: 7px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--text); padding: 6px 12px; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 6px 12px; background: transparent; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .adsctl { display: inline-flex; align-items: center; gap: 6px; }
+  .adsctl .lbl { color: var(--muted); font-size: 13px; }
+  .adsctl select { font: inherit; padding: 5px 6px; border-radius: 7px; border: 1px solid var(--line);
+                   background: var(--panel); color: var(--text); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .activity { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.live { background: var(--accent); animation: pulse 1.4s infinite; }
+  .dot.err { background: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .activity .sub { color: var(--muted); font-size: 13px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .tile .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .tile .value { font-size: 24px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  nav.tabs { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+  nav.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+                    background: none; padding: 8px 12px; color: var(--muted); }
+  nav.tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px;
+       text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tbody tr.click { cursor: pointer; }
+  tbody tr.click:hover { background: var(--neutral-soft); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .show { color: var(--muted); font-size: 12px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600;
+          white-space: nowrap; background: var(--neutral-soft); color: var(--muted); }
+  .pill.done { background: var(--ok-soft); color: var(--ok); }
+  .pill.dry_run, .pill.queued, .pill.working { background: var(--accent-soft); color: var(--accent); }
+  .pill.skipped_started, .pill.restored { background: var(--warn-soft); color: var(--warn); }
+  .pill.failed, .pill.gave_up { background: var(--bad-soft); color: var(--bad); }
+  .empty { color: var(--muted); padding: 30px; text-align: center; }
+  pre.log { margin: 0; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap;
+            max-height: 60vh; overflow: auto; }
+  .switch { position: relative; width: 38px; height: 22px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: var(--line); border-radius: 99px; transition: .15s; cursor: pointer; }
+  .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
+                         background: #fff; border-radius: 50%; transition: .15s; }
+  .switch input:checked + span { background: var(--ok); }
+  .switch input:checked + span::before { transform: translateX(16px); }
+  .switch input:disabled + span { opacity: .5; cursor: default; }
+  /* drawer */
+  .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(620px, 100%); background: var(--panel);
+            border-left: 1px solid var(--line); overflow: auto; transform: translateX(100%); transition: transform .2s; }
+  .open .scrim { display: block; }
+  .open .drawer { transform: none; }
+  .drawer .head { padding: 18px 20px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+  .drawer .head h2 { margin: 6px 0 4px; font-size: 17px; }
+  .drawer .body { padding: 18px 20px; }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin-bottom: 18px; font-size: 13px; }
+  .facts dt { color: var(--muted); }
+  .facts dd { margin: 0; word-break: break-word; }
+  .ad { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+  .ad .range { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ad .text { color: var(--muted); font-size: 13px; margin: 6px 0 10px; font-style: italic; }
+  .ad .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tx { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .tx .bar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .tx .bar h3 { font-size: 14px; margin: 0; flex: 1; }
+  .tx input { width: 46%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;
+              background: var(--bg); color: inherit; font: inherit; font-size: 13px; }
+  .tx .lines { font-size: 13px; line-height: 1.45; }
+  .tx .ln { display: grid; grid-template-columns: 52px 1fr; gap: 8px; padding: 3px 6px; border-radius: 5px; cursor: pointer; }
+  .tx .ln:hover { background: var(--line); }
+  .tx .ln .t { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tx .ln.adl { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+  .tx .ln.adl .t::after { content: " ad"; color: var(--bad); font-weight: 600; font-size: 11px; }
+  .tx .ln.now { outline: 2px solid var(--accent, #4a7dff); }
+  .tx mark { background: color-mix(in srgb, #f5c400 45%, transparent); color: inherit; border-radius: 2px; }
+  .actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+  .note { color: var(--muted); font-size: 13px; }
+  .error { color: var(--bad); font-size: 13px; white-space: pre-wrap; }
+  .player { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: none;
+            align-items: center; gap: 12px; background: var(--panel); border: 1px solid var(--line);
+            border-radius: 10px; padding: 8px 12px; box-shadow: 0 6px 24px rgba(0,0,0,.18); z-index: 10; }
+  .player.on { display: flex; }
+  .toast { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
+           padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; }
+  .toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Podcast ad cutter</h1>
+  <div class="seg" id="mode" role="group" aria-label="Mode">
+    <button data-mode="auto" title="Cut ads automatically">Automatic</button>
+    <button data-mode="dry_run" title="Detect and log, change nothing">Dry run</button>
+    <button data-mode="paused" title="Do nothing until resumed">Paused</button>
+  </div>
+  <div class="adsctl">
+    <span class="lbl">Ads:</span>
+    <div class="seg" id="action" role="group" aria-label="What to do with ads">
+      <button data-action="cut" title="Remove ads from the episode">Cut</button>
+      <button data-action="speed" title="Keep ads but play them faster">Speed up</button>
+    </div>
+    <select id="speed" aria-label="Ad playback speed" title="How much faster ads play">
+      <option value="1.5">1.5×</option><option value="2">2×</option><option value="2.5">2.5×</option>
+      <option value="3">3×</option><option value="4">4×</option><option value="5">5×</option>
+    </select>
+  </div>
+  <button class="primary" id="checkNow">Check now</button>
+</header>
+
+<main>
+  <div class="card activity">
+    <div class="dot" id="actDot"></div>
+    <div>
+      <div id="actMain">Loading…</div>
+      <div class="sub" id="actSub"></div>
+    </div>
+  </div>
+
+  <div class="tiles">
+    <div class="card tile"><div class="label">Episodes edited</div><div class="value" id="tCut">–</div></div>
+    <div class="card tile"><div class="label">Listening time saved</div><div class="value" id="tRemoved">–</div></div>
+    <div class="card tile"><div class="label">No ads found</div><div class="value" id="tNone">–</div></div>
+    <div class="card tile"><div class="label">Needs a look</div><div class="value" id="tFailed">–</div></div>
+  </div>
+
+  <nav class="tabs">
+    <button data-tab="episodes" class="on">Episodes</button>
+    <button data-tab="shows">Shows</button>
+    <button data-tab="log">Log</button>
+  </nav>
+
+  <section id="tab-episodes" class="card" style="padding:0">
+    <table>
+      <thead><tr><th>Episode</th><th>Status</th><th>Found via</th><th class="num">Saved</th><th class="num">Added</th></tr></thead>
+      <tbody id="episodes"></tbody>
+    </table>
+  </section>
+
+  <section id="tab-shows" class="card" style="padding:0" hidden>
+    <table>
+      <thead><tr><th>Show</th><th class="num">Episodes seen</th><th class="num">Time saved</th><th>Process</th></tr></thead>
+      <tbody id="shows"></tbody>
+    </table>
+  </section>
+
+  <section id="tab-log" class="card" hidden><pre class="log" id="log"></pre></section>
+</main>
+
+<div id="drawerWrap">
+  <div class="scrim" id="scrim"></div>
+  <aside class="drawer" aria-label="Episode details">
+    <div class="head">
+      <button id="closeDrawer">Close</button>
+      <h2 id="dTitle"></h2>
+      <div class="show" id="dShow"></div>
+    </div>
+    <div class="body" id="dBody"></div>
+  </aside>
+</div>
+
+<div class="player" id="player">
+  <span id="playerLabel" class="note"></span>
+  <audio id="audio" controls preload="none"></audio>
+  <button id="stopAudio">Stop</button>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const STATUS = {
+  done: "Cut", no_ads: "No ads", dry_run: "Dry run", queued: "Waiting", skipped_started: "Skipped: started",
+  failed: "Failed", gave_up: "Gave up", restored: "Restored",
+};
+let current = null;  // episode open in the drawer
+let status = {};     // latest /api/status
+
+function statusLabel(r) {
+  if (r.status === "done" && r.action === "speed") return "Sped up";
+  if (r.status === "dry_run" && r.action === "speed") return "Dry run (speed up)";
+  return STATUS[r.status] || r.status;
+}
+function retryNote(r) {
+  if (r.status === "failed") {
+    const next = status.next_poll ? ` in ${dur(Math.max(0, status.next_poll - status.now))}` : "";
+    return `Attempt ${r.attempts} of ${status.max_attempts || 3}. Tries again at the next check${next}.`;
+  }
+  if (r.status === "gave_up") return `Stopped after ${r.attempts} attempts. Use Check again to retry.`;
+  return "";
+}
+
+function clock(t) {
+  t = Math.round(t || 0);
+  const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  return h ? `${h}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}` : `${m}:${String(s).padStart(2,"0")}`;
+}
+function dur(sec) {
+  sec = Math.round(sec || 0);
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60), h = Math.floor(m / 60);
+  return h ? `${h}h ${m % 60}m` : `${m}m ${sec % 60}s`;
+}
+function ago(ts) {
+  if (!ts) return "";
+  const s = Date.now() / 1000 - ts;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(ts * 1000).toLocaleDateString();
+}
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("on");
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 2500);
+}
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data.ok === false) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+// ---- status ----
+async function loadStatus() {
+  const s = await api("/api/status");
+  status = s;
+  document.querySelectorAll("#mode button").forEach(b => b.classList.toggle("on", b.dataset.mode === s.mode));
+  document.querySelectorAll("#action button").forEach(b => b.classList.toggle("on", b.dataset.action === s.action));
+  const sp = $("#speed");
+  if (document.activeElement !== sp) {
+    if (![...sp.options].some(o => +o.value === s.speed)) sp.add(new Option(`${s.speed}×`, s.speed));
+    sp.value = String(s.speed);
+  }
+  sp.disabled = s.action !== "speed";
+  const a = s.activity || {};
+  const dot = $("#actDot");
+  dot.className = "dot" + (a.state === "working" || a.state === "checking" ? " live" : "") + (s.last_error ? " err" : "");
+  let main = "", sub = "";
+  if (a.state === "working") {
+    main = `${a.step ? a.step[0].toUpperCase() + a.step.slice(1) : "Working on"}: ${esc(a.episode)}`;
+    sub = `for ${dur(s.now - a.since)}`;
+  } else if (a.state === "checking") {
+    main = "Checking Audiobookshelf for new episodes…";
+  } else if (s.mode === "paused") {
+    main = "Paused"; sub = "Nothing is processed until you switch back to Automatic or Dry run.";
+  } else {
+    main = s.mode === "dry_run" ? "Idle (dry run: ads are detected but no file is changed)" : "Idle";
+    if (s.next_poll) sub = `Next check in ${dur(Math.max(0, s.next_poll - s.now))}`;
+    if (s.last_poll) sub += ` · last check ${ago(s.last_poll)}`;
+  }
+  if (s.last_error) sub = `Last check failed: ${esc(s.last_error)}`;
+  $("#actMain").innerHTML = main; $("#actSub").textContent = sub;
+
+  const st = s.stats || {};
+  const n = (k) => (st[k] || {}).count || 0;
+  $("#tCut").textContent = n("done");
+  $("#tRemoved").textContent = dur((st.done || {}).removed_seconds || 0);
+  $("#tNone").textContent = n("no_ads");
+  $("#tFailed").textContent = n("failed") + n("gave_up");
+}
+
+// ---- episodes ----
+async function loadEpisodes() {
+  const rows = await api("/api/episodes");
+  const tb = $("#episodes");
+  if (!rows.length) {
+    tb.innerHTML = `<tr><td colspan="5" class="empty">No episodes yet. New downloads from the last few days show up here after the next check.</td></tr>`;
+    return;
+  }
+  tb.innerHTML = rows.map(r => `
+    <tr class="click" data-id="${esc(r.episode_id)}">
+      <td><div>${esc(r.title)}</div><div class="show">${esc(r.podcast)}</div></td>
+      <td><span class="pill ${esc(r.status)}">${esc(statusLabel(r))}</span>
+          ${r.status === "failed" || r.status === "gave_up" ? `<div class="show" title="${esc(r.error)}">${esc(retryNote(r))}</div>` : ""}</td>
+      <td>${r.method ? esc(r.method === "chapters" ? "Chapters" : "Transcript") : ""}</td>
+      <td class="num">${r.status === "done" || r.status === "dry_run" ? (r.status === "dry_run" ? "would save " : "") + dur(r.removed_seconds) + (r.action === "speed" ? ` <span class="show">(${r.speed}×)</span>` : "") : ""}</td>
+      <td class="num show">${ago(r.added_at || r.updated_at)}</td>
+    </tr>`).join("");
+  tb.querySelectorAll("tr.click").forEach(tr => tr.onclick = () => openEpisode(tr.dataset.id));
+}
+
+async function openEpisode(id) {
+  const r = await api(`/api/episodes/${encodeURIComponent(id)}`);
+  current = r;
+  $("#dTitle").textContent = r.title;
+  $("#dShow").textContent = r.podcast || "";
+  const cut = r.status === "done";
+  const sped = r.action === "speed" && r.speed > 1;
+  const frac = sped ? 1 - 1 / r.speed : 1;  // share of each ad that disappears
+  const ads = r.ads || [];
+  let html = `<dl class="facts">
+      <dt>Status</dt><dd><span class="pill ${esc(r.status)}">${esc(statusLabel(r))}</span></dd>
+      ${r.method ? `<dt>Found via</dt><dd>${r.method === "chapters" ? "Ad chapters in the file" : "Transcript"}</dd>` : ""}
+      ${ads.length && (cut || r.status === "dry_run") ? `<dt>Ads</dt><dd>${sped ? `Played at ${r.speed}× (pitch unchanged)` : "Removed"}${cut ? "" : " (dry run: not done)"}</dd>` : ""}
+      ${r.duration ? `<dt>Length</dt><dd>${clock(r.duration)}${cut ? ` → ${clock(r.duration - r.removed_seconds)}` : ""}</dd>` : ""}
+      <dt>File</dt><dd>${esc(r.path)}</dd>
+      <dt>Updated</dt><dd>${ago(r.updated_at)}</dd>
+    </dl>`;
+  if (r.error) html += `<p class="error">${esc(r.error)}</p>`;
+  if (retryNote(r)) html += `<p class="note">${esc(retryNote(r))}</p>`;
+  if (ads.length) {
+    html += `<h3 style="font-size:14px;margin:0 0 10px">${cut ? (sped ? `Sped up ${r.speed}×` : "Removed") : r.status === "dry_run" ? (sped ? `Would speed up ${r.speed}×` : "Would remove") : "Detected"} (${ads.length})</h3>`;
+    let before = 0;
+    ads.forEach(([s, e], i) => {
+      const seam = s - before;  // where the ad (or the join) starts in the edited file
+      before += (e - s) * frac;
+      const newLen = sped ? (e - s) / r.speed : 0;
+      const text = (r.ad_text || [])[i];
+      const canOrig = cut ? r.has_backup : r.has_file;
+      html += `<div class="ad">
+        <div class="range">${clock(s)} – ${clock(e)} <span class="note">(${dur(e - s)})</span></div>
+        ${text ? `<div class="text">“${esc(text.slice(0, 600))}${text.length > 600 ? "…" : ""}”</div>` : `<div class="text">Marked as an ad chapter in the file.</div>`}
+        <div class="btns">
+          <button ${canOrig ? "" : "disabled"} data-play="${cut ? "original" : "current"}" data-s="${s}" data-e="${e}"
+                  data-label="Ad ${i + 1}">Play the ad</button>
+          ${cut && r.has_file ? (sped
+            ? `<button data-play="current" data-s="${Math.max(0, seam - 4)}" data-e="${seam + newLen + 4}"
+                  data-label="Ad ${i + 1} at ${r.speed}×">Play it sped up</button>`
+            : `<button data-play="current" data-s="${Math.max(0, seam - 6)}" data-e="${seam + 6}"
+                  data-label="Join ${i + 1}">Play the join</button>`) : ""}
+        </div>
+      </div>`;
+    });
+    if (cut && !r.has_backup) html += `<p class="note">The original is no longer kept (backups last a limited number of days), so the removed ads can't be played or restored.</p>`;
+  } else if (r.status === "no_ads") {
+    html += `<p class="note">Nothing in this episode looked like an ad.</p>`;
+  }
+  html += `<div class="actions">
+      ${cut ? `<button class="danger" id="restore" ${r.has_backup ? "" : "disabled"}>Restore original</button>` : ""}
+      <button id="recheck">Check again</button>
+    </div>
+    <p class="note">${cut ? "Restore puts the original file back and leaves this episode alone from then on. " : ""}Check again runs detection on this episode at the next opportunity${cut ? ", starting from the original file" : ""}.</p>
+    <div class="tx" id="tx"><div class="bar"><h3>Transcript</h3></div><p class="note">Loading…</p></div>`;
+  $("#dBody").innerHTML = html;
+  loadTranscript(r);
+  $("#dBody").querySelectorAll("[data-play]").forEach(b => b.onclick = () =>
+    play(`/audio/${encodeURIComponent(r.episode_id)}/${b.dataset.play}`, +b.dataset.s, +b.dataset.e, b.dataset.label));
+  const rs = $("#restore");
+  if (rs) rs.onclick = async () => {
+    if (!confirm("Put the original episode, ads included, back in Audiobookshelf?")) return;
+    try { await api(`/api/episodes/${encodeURIComponent(r.episode_id)}/restore`, {}); toast("Original restored"); refresh(); openEpisode(r.episode_id); }
+    catch (e) { toast(e.message); }
+  };
+  $("#recheck").onclick = async () => {
+    try { await api(`/api/episodes/${encodeURIComponent(r.episode_id)}/recheck`, {}); toast("Queued to check again"); refresh(); openEpisode(r.episode_id); }
+    catch (e) { toast(e.message); }
+  };
+  document.body.classList.add("open");
+}
+// ---- transcript ----
+// Timestamps refer to the original file. For a cut episode we play the kept
+// original if there is one; otherwise we map times into the edited file.
+async function loadTranscript(r) {
+  const box = $("#tx");
+  let segs;
+  try { segs = (await api(`/api/episodes/${encodeURIComponent(r.episode_id)}/transcript`)).segments; }
+  catch (e) { box.querySelector(".note").textContent = e.message; return; }
+  if (current?.episode_id !== r.episode_id) return;
+  if (!segs || !segs.length) {
+    box.querySelector(".note").textContent = r.method === "chapters"
+      ? "No transcript: the ads were found from chapter markers, so the episode was never transcribed."
+      : r.status === "queued" ? "Not transcribed yet." : "No transcript saved for this episode.";
+    return;
+  }
+  const ads = r.ads || [];
+  const cut = r.status === "done";
+  const useOrig = cut && r.has_backup;
+  const src = `/audio/${encodeURIComponent(r.episode_id)}/${useOrig ? "original" : "current"}`;
+  const inAd = (s) => ads.some(([a, b]) => s.end > a && s.start < b);
+  const sped = r.action === "speed" && r.speed > 1;
+  const toPlay = (t) => {  // original time -> time in the file we play
+    if (!cut || useOrig) return t;
+    let off = 0;
+    for (const [a, b] of ads) {
+      if (t >= b) off += (b - a) * (sped ? 1 - 1 / r.speed : 1);
+      else if (t > a) return sped ? a - off + (t - a) / r.speed : a - off;
+    }
+    return t - off;
+  };
+  const canPlay = useOrig || r.has_file;
+  const playable = (s) => canPlay && !(cut && !useOrig && !sped && inAd(s));
+  box.innerHTML = `<div class="bar"><h3>Transcript <span class="note">(${segs.length} lines${canPlay ? ", click a line to play from there" : ""})</span></h3>
+      <input type="search" id="txq" placeholder="Search the transcript"></div>
+    ${cut && !useOrig ? `<p class="note">The original isn't kept any more, so removed lines can't be played.</p>` : ""}
+    <div class="lines" id="txl"></div>`;
+  const list = $("#txl");
+  const render = (q) => {
+    const re = q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi") : null;
+    list.innerHTML = segs.map((s, i) => {
+      if (re && !s.text.match(re)) return "";
+      let t = esc(s.text);
+      if (re) t = t.replace(new RegExp(esc(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), m => `<mark>${m}</mark>`);
+      return `<div class="ln${inAd(s) ? " adl" : ""}" data-i="${i}"><span class="t">${clock(s.start)}</span><span>${t}</span></div>`;
+    }).join("") || `<p class="note">No lines match.</p>`;
+  };
+  render("");
+  $("#txq").oninput = (e) => render(e.target.value.trim());
+  list.onclick = (e) => {
+    const ln = e.target.closest(".ln"); if (!ln) return;
+    const s = segs[+ln.dataset.i];
+    if (!playable(s)) { toast(canPlay ? "This line was cut out of the episode" : "The audio file isn't available"); return; }
+    stopAt = null;
+    play(src, toPlay(s.start), null, "Transcript");
+    txFollow = { segs, toPlay, list };
+  };
+}
+let txFollow = null;  // highlights the line being played
+function txTick() {
+  if (!txFollow || !document.body.contains(txFollow.list)) return;
+  const t = audio.currentTime;
+  const i = txFollow.segs.findIndex(s => txFollow.toPlay(s.start) <= t && t < txFollow.toPlay(s.end) + 0.3);
+  txFollow.list.querySelectorAll(".ln.now").forEach(el => el.classList.remove("now"));
+  const el = txFollow.list.querySelector(`.ln[data-i="${i}"]`);
+  if (el) el.classList.add("now");
+}
+
+function closeDrawer() { document.body.classList.remove("open"); current = null; stop(); }
+$("#closeDrawer").onclick = closeDrawer;
+$("#scrim").onclick = closeDrawer;
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+
+// ---- audio ----
+const audio = $("#audio");
+let stopAt = null;
+function play(src, s, e, label) {
+  stopAt = e;
+  if (label !== "Transcript") txFollow = null;
+  $("#playerLabel").textContent = e == null ? `${label}: from ${clock(s)}` : `${label}: ${clock(s)}–${clock(e)}`;
+  $("#player").classList.add("on");
+  const start = () => { audio.currentTime = s; audio.play(); };
+  if (audio.getAttribute("src") !== src) {
+    audio.src = src;
+    audio.addEventListener("loadedmetadata", start, { once: true });
+    audio.load();
+  } else start();
+}
+function stop() { audio.pause(); $("#player").classList.remove("on"); stopAt = null; }
+audio.addEventListener("timeupdate", () => { if (stopAt !== null && audio.currentTime >= stopAt) { audio.pause(); stopAt = null; } });
+$("#stopAudio").onclick = stop;
+audio.addEventListener("timeupdate", txTick);
+
+// ---- shows ----
+async function loadShows() {
+  const rows = await api("/api/shows");
+  const tb = $("#shows");
+  if (!rows.length) { tb.innerHTML = `<tr><td colspan="4" class="empty">No shows found.</td></tr>`; return; }
+  tb.innerHTML = rows.map(r => `
+    <tr>
+      <td>${esc(r.title)}${r.locked ? `<div class="show">Excluded in .env (EXCLUDE_PODCASTS)</div>` : ""}</td>
+      <td class="num">${r.episodes}</td>
+      <td class="num">${r.removed_seconds ? dur(r.removed_seconds) : ""}</td>
+      <td><label class="switch" title="${r.excluded ? "Not processed" : "Processed"}">
+        <input type="checkbox" ${r.excluded ? "" : "checked"} ${r.locked ? "disabled" : ""} data-title="${esc(r.title)}">
+        <span></span></label></td>
+    </tr>`).join("");
+  tb.querySelectorAll("input[data-title]").forEach(i => i.onchange = async () => {
+    try { await api("/api/shows", { title: i.dataset.title, excluded: !i.checked });
+          toast(i.checked ? "Show will be processed" : "Show will be left alone"); }
+    catch (e) { toast(e.message); i.checked = !i.checked; }
+  });
+}
+
+// ---- log ----
+async function loadLog() {
+  const lines = await api("/api/log");
+  const el = $("#log");
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  el.textContent = lines.join("\n") || "No log lines yet.";
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+// ---- wiring ----
+let tab = "episodes";
+document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("on", x === b));
+  ["episodes", "shows", "log"].forEach(t => $(`#tab-${t}`).hidden = t !== tab);
+  refresh();
+});
+document.querySelectorAll("#action button").forEach(b => b.onclick = async () => {
+  try {
+    await api("/api/action", { action: b.dataset.action });
+    toast(b.dataset.action === "cut" ? "New ads will be cut" : `New ads will play at ${$("#speed").value}×`); loadStatus();
+  } catch (e) { toast(e.message); }
+});
+$("#speed").onchange = async (e) => {
+  try { await api("/api/action", { action: "speed", speed: +e.target.value }); toast(`New ads will play at ${e.target.value}×`); loadStatus(); }
+  catch (err) { toast(err.message); }
+};
+document.querySelectorAll("#mode button").forEach(b => b.onclick = async () => {
+  try { await api("/api/mode", { mode: b.dataset.mode }); toast(`Mode: ${b.textContent}`); loadStatus(); }
+  catch (e) { toast(e.message); }
+});
+$("#checkNow").onclick = async () => { await api("/api/check-now", {}); toast("Checking now"); setTimeout(loadStatus, 500); };
+
+async function refresh() {
+  try {
+    await loadStatus();
+    if (tab === "episodes") await loadEpisodes();
+    if (tab === "shows") await loadShows();
+    if (tab === "log") await loadLog();
+  } catch (e) { $("#actMain").textContent = "Can't reach the service"; $("#actSub").textContent = e.message; }
+}
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+</script>
+</body>
+</html>

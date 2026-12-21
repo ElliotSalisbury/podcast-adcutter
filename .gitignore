@@ -1,0 +1,10 @@
+# Never publish local settings, state, or anything made from your own episodes.
+.env
+data/
+samples/
+scan-output*/
+scan/
+__pycache__/
+*.pyc
+.venv/
+venv/

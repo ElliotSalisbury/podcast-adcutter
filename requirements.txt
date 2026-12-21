@@ -1,0 +1,4 @@
+faster-whisper==1.2.1
+numpy
+requests>=2.31
+flask>=3.0
