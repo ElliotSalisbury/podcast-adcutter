@@ -29,6 +29,15 @@ audio without re-encoding, so quality is unchanged. Speeding up has to re-encode
 the episode (at its original bitrate), which costs a little quality and some CPU
 time; see below.
 
+**New podcasts get your download settings.** Audiobookshelf adds a podcast with
+auto-download off, so new episodes never arrive on their own. At each check, any
+podcast it hasn't seen before with auto-download off is given: auto-download on,
+checked daily at 06:00, 3 new episodes per check, 3 kept on disk. If it has no
+episodes yet, its latest 3 are downloaded straight away. Each podcast is set up
+once, so changes you make to one afterwards (say, keeping every episode of a
+favourite) are kept. Change the numbers, or turn this off, on the Settings tab.
+This also happens in dry run, since it doesn't touch any episode files.
+
 **Never touched:** episodes anyone has started or finished (so nobody's place jumps),
 episodes older than `MAX_EPISODE_AGE_DAYS`, and shows listed in `EXCLUDE_PODCASTS`.
 
@@ -52,7 +61,8 @@ seeing what happened and fixing the odd mistake:
 - **Log:** the latest log lines.
 - **Settings:** the Audiobookshelf address and API key, with a **Test** button
   that shows who you're connected as. Saving tests first and takes effect
-  immediately. The key is never shown again after saving.
+  immediately. The key is never shown again after saving. Also the download
+  settings given to new podcasts (episodes to download, episodes to keep, daily check time).
 
 The UI has no login. Keep port 8095 on your home network; don't forward it on
 your router. Set `WEB_PORT=0` to turn it off.
@@ -181,6 +191,8 @@ All settings are in `.env.example`, with comments. The useful ones:
 | `AD_ACTION` | `cut` | `cut` removes ads; `speed` keeps them but plays them faster |
 | `AD_SPEED` | 3 | How much faster ads play with `AD_ACTION=speed` (1–10) |
 | `MAX_EPISODE_AGE_DAYS` | 3 | Ignore episodes added before this |
+| `NEW_PODCAST_DEFAULTS` | `true` | Give newly added podcasts the download settings below |
+| `NEW_PODCAST_DOWNLOAD` / `NEW_PODCAST_KEEP` / `NEW_PODCAST_HOUR` | 3 / 3 / 6 | Episodes to download, episodes to keep (0 = all), hour of the daily check |
 | `WHISPER_MODEL` | `tiny.en` | `base.en` is more accurate, roughly 2–3x slower |
 | `AD_CHAPTER_PATTERN` | ad/sponsor/advert/… | Regex for chapter titles that count as ads |
 | `MIN_AD_SECONDS` / `MAX_AD_SECONDS` | 8 / 240 | Ignore detections outside this length |

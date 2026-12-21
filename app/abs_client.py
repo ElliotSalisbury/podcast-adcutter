@@ -102,3 +102,27 @@ class AbsClient:
     def scan_item(self, item_id: str) -> None:
         r = self.s.post(f"{self.url}/api/items/{item_id}/scan", timeout=120)
         r.raise_for_status()
+
+    # ---- podcast subscriptions ----
+    def _send(self, method: str, path: str, body) -> requests.Response:
+        r = self.s.request(method, f"{self.url}{path}", json=body, timeout=120)
+        r.raise_for_status()
+        return r
+
+    def library_items(self, library_id: str) -> list[dict]:
+        return self._get(f"/api/libraries/{library_id}/items").get("results", [])
+
+    def item(self, item_id: str) -> dict:
+        return self._get(f"/api/items/{item_id}", expanded=1)
+
+    def update_podcast(self, item_id: str, settings: dict) -> None:
+        self._send("PATCH", f"/api/items/{item_id}/media", settings)
+
+    def feed_episodes(self, feed_url: str) -> list[dict]:
+        """Episodes listed in a podcast's RSS feed, as Audiobookshelf parses them."""
+        r = self._send("POST", "/api/podcasts/feed", {"rssFeed": feed_url})
+        return (r.json().get("podcast") or {}).get("episodes", [])
+
+    def download_episodes(self, item_id: str, episodes: list[dict]) -> None:
+        # Answers a plain "OK", not JSON.
+        self._send("POST", f"/api/podcasts/{item_id}/download-episodes", episodes)

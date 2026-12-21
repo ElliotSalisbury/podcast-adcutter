@@ -33,6 +33,17 @@ EPISODES = [
     {"id": "ep5", "title": "Old episode", "file": "ep1_chapters.mp3", "old": True},
 ]
 scans: list[str] = []
+# Podcasts in the library, for the new-podcast setup.
+PODCASTS_IN_LIB = {
+    "pod-old": {"title": "Set Up Before", "autoDownloadEpisodes": True, "maxEpisodesToKeep": 0, "episodes": [{"id": "x"}]},
+    "pod-new": {"title": "Just Added", "autoDownloadEpisodes": False, "episodes": [], "feedUrl": "https://feed.example/new"},
+    "pod-has": {"title": "Added With One Episode", "autoDownloadEpisodes": False, "episodes": [{"id": "y"}],
+                "feedUrl": "https://feed.example/has"},
+}
+FEED = [{"title": f"Feed ep {i}", "publishedAt": NOW_MS - i * 86400000,
+         "enclosure": {"url": f"https://feed.example/{i}.mp3"}} for i in range(6)]
+patches: list[tuple[str, dict]] = []
+downloads: list[tuple[str, list[str]]] = []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -65,6 +76,14 @@ class Handler(BaseHTTPRequestHandler):
                 "chapters": [],
             } for e in EPISODES]
             return self._send({"episodes": eps})
+        if p == "/api/libraries/lib1/items":
+            return self._send({"results": [{"id": k} for k in PODCASTS_IN_LIB]})
+        m = re.match(r"/api/items/(pod-[a-z]+)$", p)
+        if m:
+            pod = PODCASTS_IN_LIB[m.group(1)]
+            return self._send({"id": m.group(1), "media": {
+                "metadata": {"title": pod["title"], "feedUrl": pod.get("feedUrl")},
+                "autoDownloadEpisodes": pod["autoDownloadEpisodes"], "episodes": pod["episodes"]}})
         if p == "/api/users":
             return self._send({"users": [{"id": "u1"}, {"id": "u2"}]})
         if p == "/api/users/u1":
@@ -73,11 +92,34 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"mediaProgress": [{"episodeId": "ep4", "currentTime": 120, "isFinished": False}]})
         self._send({"error": "not found"}, 404)
 
+    def _body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
+
+    def do_PATCH(self):
+        m = re.match(r"/api/items/(pod-[a-z]+)/media$", self.path)
+        if not m:
+            return self._send({}, 404)
+        body = self._body()
+        patches.append((m.group(1), body))
+        PODCASTS_IN_LIB[m.group(1)].update(body)
+        self._send({"updated": True})
+
     def do_POST(self):
         m = re.match(r"/api/items/([^/]+)/scan", self.path)
         if m:
             scans.append(m.group(1))
             return self._send({"result": "UPDATED"})
+        if self.path == "/api/podcasts/feed":
+            self._body()
+            return self._send({"podcast": {"metadata": {}, "episodes": FEED}})
+        m = re.match(r"/api/podcasts/(pod-[a-z]+)/download-episodes$", self.path)
+        if m:
+            downloads.append((m.group(1), [e["title"] for e in self._body()]))
+            body = b"OK"  # plain text, like the real server
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            return self.wfile.write(body)
         self._send({}, 404)
 
 
@@ -152,6 +194,39 @@ def main():
     scans.clear()
     r.run_once()
     check(scans == [], "second poll leaves processed episodes alone")
+
+    # 4. New podcasts got the download settings once, and the empty one its latest episodes.
+    want = {"autoDownloadEpisodes": True, "autoDownloadSchedule": "0 6 * * *",
+            "maxNewEpisodesToDownload": 3, "maxEpisodesToKeep": 3}
+    check(sorted(p for p, _ in patches) == ["pod-has", "pod-new"], f"podcasts set up: {[p for p, _ in patches]}")
+    check(all(b == want for _, b in patches), f"settings sent: {patches[:1]}")
+    check(PODCASTS_IN_LIB["pod-old"]["maxEpisodesToKeep"] == 0, "a podcast already auto-downloading is left alone")
+    check(downloads == [("pod-new", ["Feed ep 0", "Feed ep 1", "Feed ep 2"])],
+          f"latest 3 downloaded only for the podcast with no episodes: {downloads}")
+    # Later changes in Audiobookshelf are kept: turning auto-download off sticks.
+    PODCASTS_IN_LIB["pod-new"]["autoDownloadEpisodes"] = False
+    patches.clear(); downloads.clear()
+    r.run_once()
+    check(patches == [] and downloads == [], "a podcast is only set up once")
+    # A podcast added later, with custom defaults from the UI.
+    r.set_podcast_defaults(hour=21, download=1, keep=0)
+    PODCASTS_IN_LIB["pod-late"] = {"title": "Added Later", "autoDownloadEpisodes": False, "episodes": [],
+                                   "feedUrl": "https://feed.example/late"}
+    r.run_once()
+    check(patches == [("pod-late", {"autoDownloadEpisodes": True, "autoDownloadSchedule": "0 21 * * *",
+                                    "maxNewEpisodesToDownload": 1, "maxEpisodesToKeep": 0})],
+          f"later podcast uses the UI defaults: {patches}")
+    check(downloads == [("pod-late", ["Feed ep 0"])], f"and downloads 1: {downloads}")
+    r.set_podcast_defaults(enabled=False)
+    PODCASTS_IN_LIB["pod-off"] = {"title": "Off", "autoDownloadEpisodes": False, "episodes": []}
+    patches.clear(); downloads.clear()
+    r.run_once()
+    check(patches == [] and downloads == [], "turned off: new podcasts are left as they are")
+    try:
+        r.set_podcast_defaults(hour=24)
+        check(False, "hour 24 rejected")
+    except ValueError:
+        check(True, "hour 24 rejected")
 
     print("\nRESULT:", "FAILED" if check.failed else "ALL PASSED")
     sys.exit(1 if check.failed else 0)

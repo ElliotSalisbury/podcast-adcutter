@@ -41,6 +41,12 @@ class Config:
     ad_action: str = "cut"   # "cut" removes ads; "speed" plays them faster
     ad_speed: float = 3.0
 
+    # Download settings given to each podcast newly added to Audiobookshelf.
+    new_podcast_defaults: bool = True
+    new_podcast_hour: int = 6       # check the feed daily at this hour
+    new_podcast_download: int = 3   # episodes to download when added, and per check
+    new_podcast_keep: int = 3       # episodes kept on disk (0 = all)
+
     ad_chapter_pattern: str = DEFAULT_AD_CHAPTER_PATTERN
 
     whisper_model: str = "tiny.en"
@@ -76,6 +82,10 @@ class Config:
             dry_run=_bool("DRY_RUN", False),
             ad_action=os.getenv("AD_ACTION", "cut").strip().lower(),
             ad_speed=float(os.getenv("AD_SPEED", "3")),
+            new_podcast_defaults=_bool("NEW_PODCAST_DEFAULTS", True),
+            new_podcast_hour=int(os.getenv("NEW_PODCAST_HOUR", "6")),
+            new_podcast_download=int(os.getenv("NEW_PODCAST_DOWNLOAD", "3")),
+            new_podcast_keep=int(os.getenv("NEW_PODCAST_KEEP", "3")),
             ad_chapter_pattern=os.getenv("AD_CHAPTER_PATTERN") or DEFAULT_AD_CHAPTER_PATTERN,
             whisper_model=os.getenv("WHISPER_MODEL", "tiny.en"),
             whisper_language=os.getenv("WHISPER_LANGUAGE", "en"),

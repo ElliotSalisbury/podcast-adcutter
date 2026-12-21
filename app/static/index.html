@@ -46,6 +46,11 @@
   .settings input { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--line);
                     border-radius: 7px; background: var(--bg); color: inherit; font: inherit; }
   .settings .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .settings label.check { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+  .settings label.check input { width: auto; }
+  .settings select { font: inherit; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--line);
+                     background: var(--bg); color: inherit; width: 100%; }
+  .pdgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0 14px; }
   .settings .row { display: flex; gap: 8px; margin-top: 16px; align-items: center; flex-wrap: wrap; }
   .connstate { margin-top: 14px; font-size: 13px; padding: 9px 11px; border-radius: 7px; border: 1px solid var(--line); }
   .connstate.good { border-color: color-mix(in srgb, var(--good, #2e9d57) 50%, transparent); }
@@ -207,6 +212,21 @@
       <span class="note" id="cSource"></span>
     </div>
     <div class="connstate" id="cState" hidden></div>
+
+    <h3 style="margin-top:28px">New podcasts</h3>
+    <div class="note">When you subscribe to a podcast in Audiobookshelf (or Absorb), it gets these download settings at the next check (every 15 minutes, or press Check now), and its latest episodes are downloaded. Each podcast is set up once: changes you make to it in Audiobookshelf afterwards are kept.</div>
+    <label class="check"><input type="checkbox" id="pdOn"> Set up new podcasts automatically</label>
+    <div class="pdgrid">
+      <div><label for="pdDownload">Episodes to download</label>
+        <input id="pdDownload" type="number" min="0" max="50">
+        <div class="hint">When added, and per daily check.</div></div>
+      <div><label for="pdKeep">Episodes to keep</label>
+        <input id="pdKeep" type="number" min="0" max="1000">
+        <div class="hint">Older ones are deleted. 0 keeps all.</div></div>
+      <div><label for="pdHour">Check daily at</label>
+        <select id="pdHour"></select></div>
+    </div>
+    <div class="row"><button class="primary" id="pdSave">Save</button></div>
   </section>
 </main>
 
@@ -540,7 +560,7 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
   tab = b.dataset.tab;
   document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("on", x === b));
   ["episodes", "shows", "log", "settings"].forEach(t => $(`#tab-${t}`).hidden = t !== tab);
-  if (tab === "settings") loadConnection();
+  if (tab === "settings") { loadConnection(); loadPodcastDefaults(); }
   refresh();
 });
 function openTab(name) { document.querySelector(`nav.tabs button[data-tab="${name}"]`).click(); }
@@ -578,6 +598,22 @@ async function testConnection(save) {
     connState(false, `✗ ${esc(e.message)}${save ? `<div class="hint">Nothing was saved.</div>` : ""}`);
   } finally { btn.disabled = false; btn.textContent = label; }
 }
+// ---- settings: new podcasts ----
+$("#pdHour").innerHTML = Array.from({length: 24}, (_, h) => `<option value="${h}">${String(h).padStart(2, "0")}:00</option>`).join("");
+function pdToggle() { ["#pdDownload", "#pdKeep", "#pdHour"].forEach(s => $(s).disabled = !$("#pdOn").checked); }
+async function loadPodcastDefaults() {
+  const d = await api("/api/podcast-defaults");
+  $("#pdOn").checked = d.enabled; $("#pdDownload").value = d.download; $("#pdKeep").value = d.keep; $("#pdHour").value = d.hour;
+  pdToggle();
+}
+$("#pdOn").onchange = pdToggle;
+$("#pdSave").onclick = async () => {
+  try {
+    await api("/api/podcast-defaults", { enabled: $("#pdOn").checked, download: +$("#pdDownload").value,
+                                         keep: +$("#pdKeep").value, hour: +$("#pdHour").value });
+    toast($("#pdOn").checked ? "New podcasts will be set up automatically" : "New podcasts will be left as they are");
+  } catch (e) { toast(e.message); }
+};
 $("#cTest").onclick = () => testConnection(false);
 $("#cSave").onclick = () => testConnection(true);
 document.querySelectorAll("#action button").forEach(b => b.onclick = async () => {

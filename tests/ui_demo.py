@@ -39,7 +39,7 @@ def main():
                  ad_action=__import__("os").getenv("AD_ACTION", "cut"))
     runner = Runner(cfg)
     threading.Thread(target=runner.run_forever, daemon=True).start()
-    create_app(runner, ring).run(host="127.0.0.1", port=port, threaded=True, use_reloader=False)
+    create_app(runner, ring).run(host=__import__("os").getenv("DEMO_HOST", "127.0.0.1"), port=port, threaded=True, use_reloader=False)
 
 
 if __name__ == "__main__":

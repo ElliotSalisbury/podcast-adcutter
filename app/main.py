@@ -167,6 +167,70 @@ class Runner:
             self.state.set_setting("ad_speed", float(speed))
         log.info("ads will be %s", "cut" if action == "cut" else f"sped up {self.speed:g}x")
 
+    # ---- download settings for newly added podcasts ----
+    def podcast_defaults(self) -> dict:
+        cfg, saved = self.cfg, self.state.setting("podcast_defaults") or {}
+        return {
+            "enabled": bool(saved.get("enabled", cfg.new_podcast_defaults)),
+            "hour": int(saved.get("hour", cfg.new_podcast_hour)),
+            "download": int(saved.get("download", cfg.new_podcast_download)),
+            "keep": int(saved.get("keep", cfg.new_podcast_keep)),
+        }
+
+    def set_podcast_defaults(self, enabled=None, hour=None, download=None, keep=None) -> dict:
+        d = self.podcast_defaults()
+        for key, val, lo, hi in (("hour", hour, 0, 23), ("download", download, 0, 50), ("keep", keep, 0, 1000)):
+            if val is not None:
+                if not lo <= int(val) <= hi:
+                    raise ValueError(f"{key} should be between {lo} and {hi}")
+                d[key] = int(val)
+        if enabled is not None:
+            d["enabled"] = bool(enabled)
+        self.state.set_setting("podcast_defaults", d)
+        log.info("new podcasts: %s", self._describe_defaults(d) if d["enabled"] else "left as they are")
+        if d["enabled"]:
+            self.wake.set()
+        return d
+
+    @staticmethod
+    def _describe_defaults(d: dict) -> str:
+        keep = "all episodes" if d["keep"] == 0 else f"{d['keep']} episodes"
+        return f"auto-download on, checked daily at {d['hour']:02d}:00, keeping {keep}"
+
+    def apply_podcast_defaults(self, library_ids: list[str]) -> None:
+        """Give each podcast the service hasn't seen before the default download
+        settings, if auto-download is off, and download its latest episodes if
+        it has none. A podcast is only handled once, so later changes made in
+        Audiobookshelf (like keeping every episode of one show) are left alone."""
+        d = self.podcast_defaults()
+        if not d["enabled"]:
+            return
+        seen = set(self.state.setting("podcasts_seen", []))
+        settings = {"autoDownloadEpisodes": True, "autoDownloadSchedule": f"0 {d['hour']} * * *",
+                    "maxNewEpisodesToDownload": d["download"], "maxEpisodesToKeep": d["keep"]}
+        for lib in library_ids:
+            for it in self.abs.library_items(lib):
+                if it["id"] in seen:
+                    continue
+                try:
+                    pod = self.abs.item(it["id"]).get("media", {})
+                    meta = pod.get("metadata") or {}
+                    title = meta.get("title") or it["id"]
+                    if not pod.get("autoDownloadEpisodes"):
+                        self.abs.update_podcast(it["id"], settings)
+                        log.info("new podcast '%s': %s", title, self._describe_defaults(d))
+                    if d["download"] and meta.get("feedUrl") and not pod.get("episodes"):
+                        eps = sorted(self.abs.feed_episodes(meta["feedUrl"]),
+                                     key=lambda e: e.get("publishedAt") or 0, reverse=True)[:d["download"]]
+                        if eps:
+                            self.abs.download_episodes(it["id"], eps)
+                            log.info("downloading the latest %d episode(s) of '%s'", len(eps), title)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("couldn't set up new podcast %s, will retry: %s", it["id"], explain(exc, self.abs_url))
+                    continue
+                seen.add(it["id"])
+                self.state.set_setting("podcasts_seen", sorted(seen))
+
     def set_mode(self, mode: str) -> None:
         if mode not in MODES:
             raise ValueError(mode)
@@ -211,6 +275,7 @@ class Runner:
         self.last_poll = time.time()
         self.prune_backups()
         library_ids = self.cfg.library_ids or self.abs.podcast_library_ids()
+        self.apply_podcast_defaults(library_ids)
         cutoff = time.time() - self.cfg.max_episode_age_days * 86400
         excluded = self.excluded()
         todo = []

@@ -123,6 +123,21 @@ def create_app(runner, ring) -> Flask:
             return fail(str(e))
         return ok(**result, **runner.connection_info())
 
+    # ---- download settings given to newly added podcasts ----
+    @app.get("/api/podcast-defaults")
+    def podcast_defaults():
+        return jsonify(runner.podcast_defaults())
+
+    @app.post("/api/podcast-defaults")
+    def podcast_defaults_save():
+        body = request.get_json(silent=True) or {}
+        try:
+            d = runner.set_podcast_defaults(body.get("enabled"), body.get("hour"),
+                                            body.get("download"), body.get("keep"))
+        except (ValueError, TypeError) as e:
+            return fail(str(e))
+        return ok(**d)
+
     @app.post("/api/action")
     def action():
         body = request.get_json(silent=True) or {}
