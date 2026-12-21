@@ -60,10 +60,10 @@ class Config:
 
     @classmethod
     def from_env(cls) -> "Config":
-        url = os.getenv("ABS_URL", "").rstrip("/")
-        token = os.getenv("ABS_TOKEN", "")
-        if not url or not token:
-            raise SystemExit("ABS_URL and ABS_TOKEN must be set")
+        # Both optional: they can be entered on the web UI's Settings tab instead,
+        # which then takes precedence.
+        url = os.getenv("ABS_URL", "").strip().rstrip("/")
+        token = os.getenv("ABS_TOKEN", "").strip()
         return cls(
             abs_url=url,
             abs_token=token,

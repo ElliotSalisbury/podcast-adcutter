@@ -100,6 +100,29 @@ def create_app(runner, ring) -> Flask:
             return fail("mode must be auto, dry_run or paused")
         return ok(mode=runner.mode)
 
+    # ---- Audiobookshelf connection. The key is write-only: never sent back. ----
+    @app.get("/api/connection")
+    def connection():
+        return jsonify(runner.connection_info())
+
+    @app.post("/api/connection/test")
+    def connection_test():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = runner.test_connection(body.get("url"), body.get("token"))
+        except ValueError as e:
+            return fail(str(e))
+        return ok(**result)
+
+    @app.post("/api/connection")
+    def connection_save():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = runner.set_connection(body.get("url"), body.get("token"))
+        except ValueError as e:
+            return fail(str(e))
+        return ok(**result, **runner.connection_info())
+
     @app.post("/api/action")
     def action():
         body = request.get_json(silent=True) or {}

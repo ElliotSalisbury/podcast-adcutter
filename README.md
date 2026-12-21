@@ -50,6 +50,9 @@ seeing what happened and fixing the odd mistake:
   line to play from there; detected ads are shaded.
 - **Shows:** a switch per show to stop processing it.
 - **Log:** the latest log lines.
+- **Settings:** the Audiobookshelf address and API key, with a **Test** button
+  that shows who you're connected as. Saving tests first and takes effect
+  immediately. The key is never shown again after saving.
 
 The UI has no login. Keep port 8095 on your home network; don't forward it on
 your router. Set `WEB_PORT=0` to turn it off.
@@ -88,10 +91,11 @@ long episodes may fail (they'll just be left untouched).
 
 ## Setup
 
-### 1. Get an API token
-Audiobookshelf → **Settings → Users** → your admin user → copy the **API token**.
-On newer versions you can create one under **Settings → API Keys** instead.
-It must be an admin, so the service can rescan items and see everyone's progress.
+### 1. Get an API key
+Audiobookshelf → **Settings → API Keys** → create one for an **admin** user,
+with no expiry (older versions: **Settings → Users** → your admin user → API token).
+It must be an admin's, so the service can rescan items and see everyone's
+progress. You'll paste it into the web UI in step 5.
 
 ### 2. Find your podcast folder
 In Container Manager, open your Audiobookshelf container → **Settings → Volume**.
@@ -103,8 +107,8 @@ Note the line for podcasts, e.g. `/docker/audiobookshelf/podcasts` → `/podcast
 Make a folder such as `/volume1/docker/podcast-adcutter` (File Station works) and
 put `docker-compose.yml` and `.env.example` from this repository in it.
 Then:
-- Copy `.env.example` to `.env`, and set `ABS_URL` (the NAS's LAN IP and
-  Audiobookshelf's port) and `ABS_TOKEN`. Leave `DRY_RUN=true` for now.
+- Copy `.env.example` to `.env` and leave `DRY_RUN=true` for now. You can set
+  `ABS_URL` and `ABS_TOKEN` there too, or leave them for the Settings tab.
 - In `docker-compose.yml`, change the podcasts volume line so the left side
   is your NAS folder and the right side matches what Audiobookshelf uses.
 - Check `user:` matches the owner of your podcast files. Over SSH:
@@ -135,8 +139,12 @@ copy the whole repository to the NAS.
 
 The first transcription downloads the Whisper model (~75 MB for `tiny.en`) into `data/models`.
 
-### 5. Check the dry run, then turn it on
-Open the UI at `http://<nas-ip>:8095`, or watch the log (Container Manager → Container → podcast-adcutter → Log). You'll see lines like:
+### 5. Connect, check the dry run, then turn it on
+Open the UI at `http://<nas-ip>:8095`. On the **Settings** tab, enter the
+Audiobookshelf address as the container sees it (e.g.
+`http://192.168.1.10:13378/audiobookshelf`, including any sub-path, or
+`http://audiobookshelf/audiobookshelf` if both containers share a Docker network)
+and the API key, then **Save**. Then watch the Episodes tab, or the log (Container Manager → Container → podcast-adcutter → Log). You'll see lines like:
 
 ```
 [dry run] would cut 61s from 'Episode 212': 0:22-0:43, 31:07-32:05

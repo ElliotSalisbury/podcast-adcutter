@@ -40,6 +40,16 @@
   .adsctl .lbl { color: var(--muted); font-size: 13px; }
   .adsctl select { font: inherit; padding: 5px 6px; border-radius: 7px; border: 1px solid var(--line);
                    background: var(--panel); color: var(--text); }
+  .settings { max-width: 640px; }
+  .settings h3 { font-size: 15px; margin: 0 0 4px; }
+  .settings label { display: block; font-weight: 600; font-size: 13px; margin: 14px 0 4px; }
+  .settings input { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--line);
+                    border-radius: 7px; background: var(--bg); color: inherit; font: inherit; }
+  .settings .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .settings .row { display: flex; gap: 8px; margin-top: 16px; align-items: center; flex-wrap: wrap; }
+  .connstate { margin-top: 14px; font-size: 13px; padding: 9px 11px; border-radius: 7px; border: 1px solid var(--line); }
+  .connstate.good { border-color: color-mix(in srgb, var(--good, #2e9d57) 50%, transparent); }
+  .connstate.bad { border-color: color-mix(in srgb, var(--bad) 50%, transparent); color: var(--bad); }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
   .activity { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
@@ -149,6 +159,7 @@
       <div id="actMain">Loading…</div>
       <div class="sub" id="actSub"></div>
     </div>
+    <button id="fixConn" hidden style="margin-left:auto">Open Settings</button>
   </div>
 
   <div class="tiles">
@@ -162,6 +173,7 @@
     <button data-tab="episodes" class="on">Episodes</button>
     <button data-tab="shows">Shows</button>
     <button data-tab="log">Log</button>
+    <button data-tab="settings">Settings</button>
   </nav>
 
   <section id="tab-episodes" class="card" style="padding:0">
@@ -179,6 +191,23 @@
   </section>
 
   <section id="tab-log" class="card" hidden><pre class="log" id="log"></pre></section>
+
+  <section id="tab-settings" class="card settings" hidden>
+    <h3>Audiobookshelf connection</h3>
+    <div class="note">Changes take effect straight away; no restart needed. Settings saved here override <code>ABS_URL</code> / <code>ABS_TOKEN</code> in the compose file.</div>
+    <label for="cUrl">Address</label>
+    <input id="cUrl" type="url" placeholder="http://192.168.1.10:13378/audiobookshelf" autocomplete="off" spellcheck="false">
+    <div class="hint">As this container sees it. Include any sub-path, e.g. <code>/audiobookshelf</code>. On the same Docker network you can use the container name: <code>http://audiobookshelf/audiobookshelf</code> (port 80 inside Docker).</div>
+    <label for="cToken">API key</label>
+    <input id="cToken" type="password" autocomplete="new-password" spellcheck="false">
+    <div class="hint">For an <b>admin</b> user: Audiobookshelf → Settings → API Keys. Admin is needed to see everyone's listening progress, so episodes someone has started are left alone. The key is never shown again after saving.</div>
+    <div class="row">
+      <button id="cTest">Test</button>
+      <button class="primary" id="cSave">Save</button>
+      <span class="note" id="cSource"></span>
+    </div>
+    <div class="connstate" id="cState" hidden></div>
+  </section>
 </main>
 
 <div id="drawerWrap">
@@ -283,7 +312,8 @@ async function loadStatus() {
     if (s.next_poll) sub = `Next check in ${dur(Math.max(0, s.next_poll - s.now))}`;
     if (s.last_poll) sub += ` · last check ${ago(s.last_poll)}`;
   }
-  if (s.last_error) sub = `Last check failed: ${esc(s.last_error)}`;
+  if (s.last_error) sub = s.last_error.startsWith("Not connected") ? s.last_error : `Last check failed: ${s.last_error}`;
+  $("#fixConn").hidden = !(s.last_error && /API key|Settings tab|reach Audiobookshelf|address|admin|Not connected/i.test(s.last_error));
   $("#actMain").innerHTML = main; $("#actSub").textContent = sub;
 
   const st = s.stats || {};
@@ -509,9 +539,47 @@ let tab = "episodes";
 document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
   tab = b.dataset.tab;
   document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("on", x === b));
-  ["episodes", "shows", "log"].forEach(t => $(`#tab-${t}`).hidden = t !== tab);
+  ["episodes", "shows", "log", "settings"].forEach(t => $(`#tab-${t}`).hidden = t !== tab);
+  if (tab === "settings") loadConnection();
   refresh();
 });
+function openTab(name) { document.querySelector(`nav.tabs button[data-tab="${name}"]`).click(); }
+$("#fixConn").onclick = () => openTab("settings");
+
+// ---- settings: Audiobookshelf connection ----
+function connState(ok, html) {
+  const el = $("#cState"); el.hidden = false;
+  el.className = "connstate " + (ok ? "good" : "bad"); el.innerHTML = html;
+}
+function connOk(r) {
+  return `✓ Connected as <b>${esc(r.user)}</b>${r.admin ? " (admin)" : ""} · ${r.podcast_libraries} podcast librar${r.podcast_libraries === 1 ? "y" : "ies"}` +
+    (r.admin ? "" : `<div class="hint">Not an admin key: only this user's listening progress is visible, so episodes other people have started could be edited.</div>`) +
+    (r.podcast_libraries ? "" : `<div class="hint">No podcast library is visible to this key.</div>`);
+}
+async function loadConnection() {
+  const c = await api("/api/connection");
+  $("#cUrl").value = c.url || "";
+  $("#cToken").value = "";
+  $("#cToken").placeholder = c.token_set ? `Saved key${c.token_hint ? ` ending …${c.token_hint}` : ""}. Leave blank to keep it.` : "Paste an admin API key";
+  const from = (w) => w === "ui" ? "set here" : w === "env" ? "from the compose file" : "not set";
+  $("#cSource").textContent = `Address ${from(c.url_from)} · key ${from(c.token_from)}`;
+  $("#cState").hidden = true;
+  if (c.url && c.token_set) testConnection(false);
+}
+async function testConnection(save) {
+  const body = { url: $("#cUrl").value.trim(), token: $("#cToken").value.trim() };
+  const btn = save ? $("#cSave") : $("#cTest");
+  btn.disabled = true; const label = btn.textContent; btn.textContent = save ? "Saving…" : "Testing…";
+  try {
+    const r = await api(save ? "/api/connection" : "/api/connection/test", body);
+    connState(true, connOk(r) + (save ? `<div class="hint">Saved. Checking for episodes now.</div>` : ""));
+    if (save) { toast("Connection saved"); $("#cToken").value = ""; await loadConnection(); connState(true, connOk(r) + `<div class="hint">Saved. Checking for episodes now.</div>`); loadStatus(); }
+  } catch (e) {
+    connState(false, `✗ ${esc(e.message)}${save ? `<div class="hint">Nothing was saved.</div>` : ""}`);
+  } finally { btn.disabled = false; btn.textContent = label; }
+}
+$("#cTest").onclick = () => testConnection(false);
+$("#cSave").onclick = () => testConnection(true);
 document.querySelectorAll("#action button").forEach(b => b.onclick = async () => {
   try {
     await api("/api/action", { action: b.dataset.action });

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from . import detect, media
-from .abs_client import AbsClient
+from .abs_client import AbsClient, explain
 from .config import Config
 from .state import State
 from .transcribe import transcribe
@@ -78,8 +78,9 @@ def ad_texts(ads: list[media.Span], segments: list[detect.Segment]) -> list[str]
 class Runner:
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.abs = AbsClient(cfg.abs_url, cfg.abs_token)
         self.state = State(cfg.data_dir)
+        self._abs: AbsClient | None = None
+        self._abs_key: tuple[str, str] | None = None
         self.data = Path(cfg.data_dir)
         self.wake = threading.Event()
         self.file_lock = threading.Lock()   # one file operation at a time
@@ -92,6 +93,60 @@ class Runner:
     @property
     def mode(self) -> str:
         return self.state.setting("mode") or ("dry_run" if self.cfg.dry_run else "auto")
+
+    # ---- Audiobookshelf connection (UI settings override the environment) ----
+    @property
+    def abs_url(self) -> str:
+        return self.state.setting("abs_url") or self.cfg.abs_url
+
+    @property
+    def abs_token(self) -> str:
+        return self.state.setting("abs_token") or self.cfg.abs_token
+
+    @property
+    def abs(self) -> AbsClient:
+        key = (self.abs_url, self.abs_token)
+        if self._abs is None or self._abs_key != key:
+            self._abs, self._abs_key = AbsClient(*key), key
+        return self._abs
+
+    def connection_info(self) -> dict:
+        token = self.abs_token
+        return {
+            "url": self.abs_url,
+            "url_from": "ui" if self.state.setting("abs_url") else ("env" if self.cfg.abs_url else ""),
+            "token_set": bool(token),
+            "token_hint": token[-4:] if len(token) >= 12 else "",
+            "token_from": "ui" if self.state.setting("abs_token") else ("env" if self.cfg.abs_token else ""),
+        }
+
+    def test_connection(self, url: str | None = None, token: str | None = None) -> dict:
+        """Try an address and key (blank means the current one). Raises
+        ValueError with a plain-language reason if it doesn't work."""
+        url = (url or "").strip().rstrip("/") or self.abs_url
+        token = (token or "").strip() or self.abs_token
+        if not url:
+            raise ValueError("Enter the Audiobookshelf address.")
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("The address should start with http:// or https://")
+        if not token:
+            raise ValueError("Enter an API key.")
+        try:
+            return AbsClient(url, token, timeout=15).check()
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(explain(exc, url)) from exc
+
+    def set_connection(self, url: str | None = None, token: str | None = None) -> dict:
+        """Test, then save. Nothing is saved if the test fails."""
+        result = self.test_connection(url, token)
+        if (url or "").strip():
+            self.state.set_setting("abs_url", url.strip().rstrip("/"))
+        if (token or "").strip():
+            self.state.set_setting("abs_token", token.strip())
+        self.last_error = ""
+        log.info("connected to Audiobookshelf at %s as %s", self.abs_url, result["user"])
+        self.wake.set()
+        return result
 
     @property
     def action(self) -> str:
@@ -133,7 +188,7 @@ class Runner:
 
     # ---- loop ----
     def run_forever(self) -> None:
-        log.info("watching %s every %d min (mode: %s)", self.cfg.abs_url,
+        log.info("watching %s every %d min (mode: %s)", self.abs_url or "(not set yet)",
                  self.cfg.poll_interval_seconds // 60, self.mode)
         while True:
             if self.mode != "paused":
@@ -141,14 +196,17 @@ class Runner:
                     self.run_once()
                     self.last_error = ""
                 except Exception as exc:  # noqa: BLE001
-                    self.last_error = str(exc)
-                    log.exception("poll failed; will retry next round")
+                    self.last_error = explain(exc, self.abs_url)
+                    log.warning("check failed, will retry next round: %s", self.last_error)
+                    log.debug("details", exc_info=True)
             self.next_poll = time.time() + self.cfg.poll_interval_seconds
             self._busy("paused" if self.mode == "paused" else "idle")
             self.wake.wait(self.cfg.poll_interval_seconds)
             self.wake.clear()
 
     def run_once(self) -> None:
+        if not self.abs_url or not self.abs_token:
+            raise RuntimeError("Not connected yet: enter the Audiobookshelf address and API key on the Settings tab.")
         self._busy("checking")
         self.last_poll = time.time()
         self.prune_backups()

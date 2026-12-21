@@ -28,7 +28,12 @@ def main():
 
     srv = HTTPServer(("127.0.0.1", 0), mock.Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    cfg = Config(abs_url=f"http://127.0.0.1:{srv.server_port}", abs_token="test-token",
+    mock_url = f"http://127.0.0.1:{srv.server_port}"
+    # DEMO_UNCONFIGURED=1 starts with no address or key, to try the Settings tab
+    # (the fake server accepts the key "test-token").
+    unset = __import__("os").getenv("DEMO_UNCONFIGURED") == "1"
+    print(f"fake Audiobookshelf at {mock_url}, API key: test-token", flush=True)
+    cfg = Config(abs_url="" if unset else mock_url, abs_token="" if unset else "test-token",
                  abs_path_prefix="/abs-podcasts", local_path_prefix=mock.PODCASTS,
                  dry_run=False, data_dir=tempfile.mkdtemp(), poll_interval_seconds=3600,
                  ad_action=__import__("os").getenv("AD_ACTION", "cut"))

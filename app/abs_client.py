@@ -8,6 +8,31 @@ import requests
 log = logging.getLogger(__name__)
 
 
+def explain(exc: Exception, url: str = "") -> str:
+    """A plain-language reason for a failed Audiobookshelf request."""
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        code = exc.response.status_code
+        if code == 401:
+            return "Audiobookshelf rejected the API key (401). Check it on the Settings tab."
+        if code == 403:
+            return "The API key works but isn't an admin's (403). Use a key for an admin user."
+        if code == 404:
+            return (f"Reached {url or 'the server'}, but there's no Audiobookshelf API there (404). "
+                    "Check the address, including any sub-path such as /audiobookshelf.")
+        return f"Audiobookshelf answered {code}: {exc.response.reason}"
+    if isinstance(exc, requests.exceptions.MissingSchema) or isinstance(exc, requests.exceptions.InvalidURL):
+        return f"'{url}' isn't a valid address. It should look like http://192.168.1.10:13378"
+    if isinstance(exc, requests.ConnectionError):
+        return (f"Can't reach Audiobookshelf at {url or 'that address'}. Check the address and port, "
+                "and that this container can reach it (same Docker network, or the NAS's LAN IP).")
+    if isinstance(exc, requests.Timeout):
+        return f"Audiobookshelf at {url or 'that address'} didn't answer in time."
+    if isinstance(exc, ValueError) and "JSON" in str(exc):
+        return (f"Something answered at {url}, but it isn't the Audiobookshelf API. "
+                "Check the address, including any sub-path such as /audiobookshelf.")
+    return str(exc)
+
+
 class AbsClient:
     def __init__(self, url: str, token: str, timeout: float = 30):
         self.url = url.rstrip("/")
@@ -19,6 +44,17 @@ class AbsClient:
         r = self.s.get(f"{self.url}{path}", params=params, timeout=self.timeout)
         r.raise_for_status()
         return r.json()
+
+    def check(self) -> dict:
+        """Who the key belongs to, and how many podcast libraries it can see.
+        Raises on any failure; pass the exception to explain()."""
+        me = self._get("/api/me")
+        libs = self._get("/api/libraries").get("libraries", [])
+        return {
+            "user": me.get("username", "?"),
+            "admin": me.get("type") in ("admin", "root"),
+            "podcast_libraries": sum(1 for lib in libs if lib.get("mediaType") == "podcast"),
+        }
 
     def podcast_library_ids(self) -> list[str]:
         libs = self._get("/api/libraries").get("libraries", [])

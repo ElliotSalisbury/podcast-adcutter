@@ -48,8 +48,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        assert self.headers["Authorization"] == "Bearer test-token"
+        if self.headers.get("Authorization") != "Bearer test-token":
+            return self._send({"error": "Unauthorized"}, 401)  # like the real server
         p = self.path.split("?")[0]
+        if p == "/api/me":
+            return self._send({"username": "tester", "type": "admin", "mediaProgress": []})
         if p == "/api/libraries":
             return self._send({"libraries": [{"id": "lib1", "mediaType": "podcast"},
                                              {"id": "lib2", "mediaType": "book"}]})
