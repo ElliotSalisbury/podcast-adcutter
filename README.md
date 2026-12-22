@@ -6,7 +6,10 @@ It runs entirely on your NAS: no cloud services, no GPU.
 
 ## What it does
 
-Every 15 minutes it asks Audiobookshelf for episodes added in the last 3 days, then for each new one:
+It keeps a live connection to Audiobookshelf, so it starts within seconds of an
+episode finishing its download or a podcast being added. It also checks every 15
+minutes, in case the connection was down. The status line in the web UI says
+**Live** while it's connected. For each episode added in the last 3 days:
 
 1. **Ad chapters already marked?** If the episode's chapters have titles like
    "Ad break", "Sponsor: …", "Advertisement" or "Mid-roll", those chapters are cut.
@@ -30,8 +33,8 @@ the episode (at its original bitrate), which costs a little quality and some CPU
 time; see below.
 
 **New podcasts get your download settings.** Audiobookshelf adds a podcast with
-auto-download off, so new episodes never arrive on their own. At each check, any
-podcast it hasn't seen before with auto-download off is given: auto-download on,
+auto-download off, so new episodes never arrive on their own. When a
+podcast it hasn't seen before is added with that off, it gets: auto-download on,
 checked daily at 06:00, 3 new episodes per check, 3 kept on disk. If it has no
 episodes yet, its latest 3 are downloaded straight away. Each podcast is set up
 once, so changes you make to one afterwards (say, keeping every episode of a
@@ -191,6 +194,7 @@ All settings are in `.env.example`, with comments. The useful ones:
 | `AD_ACTION` | `cut` | `cut` removes ads; `speed` keeps them but plays them faster |
 | `AD_SPEED` | 3 | How much faster ads play with `AD_ACTION=speed` (1–10) |
 | `MAX_EPISODE_AGE_DAYS` | 3 | Ignore episodes added before this |
+| `LIVE_UPDATES` | `true` | Keep a live connection to Audiobookshelf; `false` only checks every `POLL_INTERVAL_MINUTES` |
 | `NEW_PODCAST_DEFAULTS` | `true` | Give newly added podcasts the download settings below |
 | `NEW_PODCAST_DOWNLOAD` / `NEW_PODCAST_KEEP` / `NEW_PODCAST_HOUR` | 3 / 3 / 6 | Episodes to download, episodes to keep (0 = all), hour of the daily check |
 | `WHISPER_MODEL` | `tiny.en` | `base.en` is more accurate, roughly 2–3x slower |

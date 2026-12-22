@@ -60,11 +60,19 @@ class AbsClient:
         libs = self._get("/api/libraries").get("libraries", [])
         return [lib["id"] for lib in libs if lib.get("mediaType") == "podcast"]
 
-    def recent_episodes(self, library_id: str, limit: int = 100) -> list[dict]:
-        """Newest episodes in a library, each with libraryItemId and audioFile."""
+    def recent_episodes(self, library_id: str, limit: int = 100, max_pages: int = 50) -> list[dict]:
+        """Episodes in a library, each with libraryItemId and audioFile.
+        Audiobookshelf sorts them by publish date, so an old episode downloaded
+        just now can be on any page: read them all."""
         try:
-            data = self._get(f"/api/libraries/{library_id}/recent-episodes", limit=limit, page=0)
-            return data.get("episodes", [])
+            episodes: list[dict] = []
+            for page in range(max_pages):
+                batch = self._get(f"/api/libraries/{library_id}/recent-episodes",
+                                  limit=limit, page=page).get("episodes", [])
+                episodes += batch
+                if len(batch) < limit:
+                    break
+            return episodes
         except requests.HTTPError as e:
             log.warning("recent-episodes failed (%s); falling back to per-item listing", e)
             return self._episodes_via_items(library_id)

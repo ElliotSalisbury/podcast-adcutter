@@ -36,6 +36,7 @@ class Config:
     exclude_podcasts: list[str] = field(default_factory=list)
 
     poll_interval_seconds: int = 15 * 60
+    live_updates: bool = True   # react as soon as Audiobookshelf announces something
     max_episode_age_days: float = 3
     dry_run: bool = False
     ad_action: str = "cut"   # "cut" removes ads; "speed" plays them faster
@@ -78,6 +79,7 @@ class Config:
             library_ids=_list("LIBRARY_IDS"),
             exclude_podcasts=[t.lower() for t in _list("EXCLUDE_PODCASTS")],
             poll_interval_seconds=int(float(os.getenv("POLL_INTERVAL_MINUTES", "15")) * 60),
+            live_updates=_bool("LIVE_UPDATES", True),
             max_episode_age_days=float(os.getenv("MAX_EPISODE_AGE_DAYS", "3")),
             dry_run=_bool("DRY_RUN", False),
             ad_action=os.getenv("AD_ACTION", "cut").strip().lower(),

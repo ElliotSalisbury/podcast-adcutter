@@ -214,7 +214,7 @@
     <div class="connstate" id="cState" hidden></div>
 
     <h3 style="margin-top:28px">New podcasts</h3>
-    <div class="note">When you subscribe to a podcast in Audiobookshelf (or Absorb), it gets these download settings at the next check (every 15 minutes, or press Check now), and its latest episodes are downloaded. Each podcast is set up once: changes you make to it in Audiobookshelf afterwards are kept.</div>
+    <div class="note">When you subscribe to a podcast in Audiobookshelf (or Absorb), it gets these download settings within seconds while the status above says Live (otherwise at the next check), and its latest episodes are downloaded. Each podcast is set up once: changes you make to it in Audiobookshelf afterwards are kept.</div>
     <label class="check"><input type="checkbox" id="pdOn"> Set up new podcasts automatically</label>
     <div class="pdgrid">
       <div><label for="pdDownload">Episodes to download</label>
@@ -331,6 +331,9 @@ async function loadStatus() {
     main = s.mode === "dry_run" ? "Idle (dry run: ads are detected but no file is changed)" : "Idle";
     if (s.next_poll) sub = `Next check in ${dur(Math.max(0, s.next_poll - s.now))}`;
     if (s.last_poll) sub += ` · last check ${ago(s.last_poll)}`;
+    const lv = s.live || {};
+    if (lv.connected) sub = `Live: new episodes are picked up right away · ${sub}`;
+    else if (lv.enabled && lv.error) sub = `Not live (${lv.error}), checking every ${s.poll_minutes} min · ${sub}`;
   }
   if (s.last_error) sub = s.last_error.startsWith("Not connected") ? s.last_error : `Last check failed: ${s.last_error}`;
   $("#fixConn").hidden = !(s.last_error && /API key|Settings tab|reach Audiobookshelf|address|admin|Not connected/i.test(s.last_error));

@@ -41,6 +41,8 @@ def create_app(runner, ring) -> Flask:
             "last_poll": runner.last_poll,
             "next_poll": runner.next_poll,
             "last_error": runner.last_error,
+            "live": {"enabled": runner.cfg.live_updates, "connected": runner.live.connected,
+                     "error": runner.live.error},
             "poll_minutes": runner.cfg.poll_interval_seconds // 60,
             "max_age_days": runner.cfg.max_episode_age_days,
             "backup_days": runner.cfg.backup_days,

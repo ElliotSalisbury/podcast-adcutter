@@ -23,6 +23,7 @@ from pathlib import Path
 from . import detect, media
 from .abs_client import AbsClient, explain
 from .config import Config
+from .live import LiveListener
 from .state import State
 from .transcribe import transcribe
 
@@ -88,6 +89,8 @@ class Runner:
         self.last_poll: float | None = None
         self.next_poll: float | None = None
         self.last_error = ""
+        self.setup_lock = threading.Lock()  # new podcasts: main loop or live listener
+        self.live = LiveListener(self)
 
     # ---- settings the UI can change ----
     @property
@@ -145,6 +148,7 @@ class Runner:
             self.state.set_setting("abs_token", token.strip())
         self.last_error = ""
         log.info("connected to Audiobookshelf at %s as %s", self.abs_url, result["user"])
+        self.live.reconnect()
         self.wake.set()
         return result
 
@@ -197,7 +201,21 @@ class Runner:
         keep = "all episodes" if d["keep"] == 0 else f"{d['keep']} episodes"
         return f"auto-download on, checked daily at {d['hour']:02d}:00, keeping {keep}"
 
+    def setup_new_podcasts(self) -> None:
+        """Called when Audiobookshelf says a podcast was added."""
+        if self.mode == "paused":
+            return
+        try:
+            self.apply_podcast_defaults(self.cfg.library_ids or self.abs.podcast_library_ids())
+        except Exception as exc:  # noqa: BLE001
+            log.warning("couldn't set up the new podcast yet, will retry at the next check: %s",
+                        explain(exc, self.abs_url))
+
     def apply_podcast_defaults(self, library_ids: list[str]) -> None:
+        with self.setup_lock:
+            self._apply_podcast_defaults(library_ids)
+
+    def _apply_podcast_defaults(self, library_ids: list[str]) -> None:
         """Give each podcast the service hasn't seen before the default download
         settings, if auto-download is off, and download its latest episodes if
         it has none. A podcast is only handled once, so later changes made in
@@ -426,7 +444,8 @@ class QuietLibraries(logging.Filter):
     """Drops chatter from HTTP and model-download libraries (they reconfigure
     their own loggers when first imported, so setting levels isn't enough).
     Their real warnings and errors still get through."""
-    NOISY = ("httpx", "httpcore", "urllib3", "huggingface_hub", "filelock", "faster_whisper", "werkzeug")
+    NOISY = ("httpx", "httpcore", "urllib3", "huggingface_hub", "filelock", "faster_whisper", "werkzeug",
+             "socketio", "engineio", "websocket")
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.name.startswith(self.NOISY):
@@ -467,6 +486,8 @@ def main() -> None:
         from .web import serve
         threading.Thread(target=serve, args=(runner, ring, port), daemon=True).start()
         log.info("web UI on port %d", port)
+    if runner.cfg.live_updates:
+        threading.Thread(target=runner.live.run_forever, daemon=True).start()
     runner.run_forever()
 
 
