@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 # Statuses that mean "leave this episode alone from now on".
-FINAL = {"done", "no_ads", "dry_run", "skipped_started", "gave_up", "restored"}
+FINAL = {"done", "no_ads", "dry_run", "skipped_started", "skipped_finished", "gave_up", "restored"}
 
 COLUMNS = {
     "episode_id": "TEXT PRIMARY KEY",

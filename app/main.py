@@ -30,6 +30,8 @@ from .transcribe import transcribe
 log = logging.getLogger("adcutter")
 MODES = ("auto", "dry_run", "paused")
 ACTIONS = ("cut", "speed")
+STARTED = ("process", "safe", "skip")   # what to do with episodes someone is partway through
+IDLE_SECONDS = 600                       # "safe" waits this long after they last listened
 SPEEDS = (1.5, 2.0, 2.5, 3.0, 4.0, 5.0)
 
 
@@ -44,7 +46,7 @@ def clock(t: float) -> str:
 
 
 def find_ads(path: str, cache_id: str, cfg: Config, extra_chapters=None, label: str = "",
-             on_step=lambda step: None):
+             on_step=lambda step: None, on_progress=lambda done, total: None):
     """Decide what to cut from one file. Returns (ads, method, duration,
     chapters, segments); segments is empty when chapters were enough."""
     info = media.probe(path)
@@ -61,7 +63,7 @@ def find_ads(path: str, cache_id: str, cfg: Config, extra_chapters=None, label: 
         method = "transcript"
         on_step("transcribing")
         segments = transcribe(path, cache_id, cfg.whisper_model, cfg.whisper_language,
-                              cfg.whisper_threads, cfg.data_dir)
+                              cfg.whisper_threads, cfg.data_dir, on_progress)
         on_step("finding ads")
         ads = detect.transcript_spans(segments, cfg.max_ad_seconds)
         ads = media.normalize(ads, duration, cfg.merge_gap_seconds)
@@ -90,6 +92,10 @@ class Runner:
         self.next_poll: float | None = None
         self.last_error = ""
         self.setup_lock = threading.Lock()  # new podcasts: main loop or live listener
+        self.scan_lock = threading.Lock()   # listing episodes: same two threads
+        # Episodes still to do, in order: {id: {audio, published, late}}. See estimates().
+        self.queue: dict[str, dict] = {}
+        self.progress: tuple[float, float, float] | None = None  # audio done, total, seconds taken
         self.live = LiveListener(self)
 
     # ---- settings the UI can change ----
@@ -170,6 +176,44 @@ class Runner:
         if speed is not None:
             self.state.set_setting("ad_speed", float(speed))
         log.info("ads will be %s", "cut" if action == "cut" else f"sped up {self.speed:g}x")
+
+    # ---- episodes someone has already started ----
+    @property
+    def started_policy(self) -> str:
+        p = self.state.setting("started_episodes") or self.cfg.started_episodes
+        return p if p in STARTED else "process"
+
+    def set_started_policy(self, policy: str) -> None:
+        if policy not in STARTED:
+            raise ValueError(policy)
+        self.state.set_setting("started_episodes", policy)
+        log.info("episodes already started: %s", {"process": "processed anyway", "safe": "processed when nobody's "
+                 "place would move", "skip": "left alone"}[policy])
+        self.wake.set()
+
+    def _force(self, ep_id: str, on: bool) -> None:
+        """Remember that the user asked for this episode, whoever has started it."""
+        ids = set(self.state.setting("forced", []))
+        if (ep_id in ids) != on:
+            (ids.add if on else ids.discard)(ep_id)
+            self.state.set_setting("forced", sorted(ids))
+
+    def why_skip(self, ep_id: str, listening: dict[str, dict], first_ad: float | None = None) -> str:
+        """The status to give an episode that should be left alone because of
+        who has listened to it, or "" to go ahead. first_ad is when its first
+        ad starts, once known: editing doesn't move anything before that."""
+        who = listening.get(ep_id)
+        if not who or ep_id in self.state.setting("forced", []):
+            return ""
+        if not who["partway"]:
+            return "skipped_finished"
+        policy = self.started_policy
+        if policy == "process":
+            return ""
+        if policy == "safe" and (first_ad is None or (
+                who["position"] < first_ad and time.time() - who["updated"] >= IDLE_SECONDS)):
+            return ""
+        return "skipped_started"
 
     # ---- download settings for newly added podcasts ----
     def podcast_defaults(self) -> dict:
@@ -265,8 +309,77 @@ class Runner:
         self.state.set_setting("excluded_shows", sorted(shows))
         log.info("%s '%s'", "excluded" if excluded else "included", show)
 
-    def _busy(self, state: str, episode: str = "", step: str = "") -> None:
-        self.activity = {"state": state, "episode": episode, "step": step, "since": time.time()}
+    def _busy(self, state: str, episode: str = "", step: str = "", episode_id: str = "") -> None:
+        self.activity = {"state": state, "episode": episode, "episode_id": episode_id, "step": step,
+                         "since": time.time()}
+
+    # ---- time estimates for the UI ----
+    def _enqueue(self, queue: dict, ep_id: str, duration, chapters=(), published=0, late=False) -> None:
+        """Note how much audio this episode needs transcribed: none if its ads
+        are marked by chapters or it already has a transcript."""
+        audio = duration
+        if (detect.ad_chapter_spans(chapters, self.cfg.ad_chapter_pattern)
+                or (self.data / "transcripts" / f"{ep_id}.json").exists()):
+            audio = 0
+        queue[ep_id] = {"audio": audio, "published": published or 0, "late": late}
+
+    def _on_progress(self, done: float, total: float) -> None:
+        self.progress = (done, total, time.time() - self.activity["since"])
+
+    def transcribe_speed(self) -> float | None:
+        """Seconds of audio transcribed per second: measured on the current
+        episode once it's far enough in, otherwise from earlier episodes."""
+        past = self.state.setting("transcribe_speed")
+        p = self.progress
+        if p and p[2] > 0 and p[0] >= p[1] * (0.1 if past else 0.02):
+            return p[0] / p[2]
+        return past
+
+    def estimates(self) -> dict[str, float]:
+        """{episode id: seconds until it's finished}, for the current episode
+        and those waiting behind it. Leaves out what can't be estimated yet."""
+        act, p, speed = self.activity, self.progress, self.transcribe_speed()
+        if act["state"] != "working" or not speed:
+            return {}
+        now_id = act["episode_id"]
+        queue = list(self.queue.items())
+        this = dict(queue).get(now_id, {}).get("audio")
+        if act["step"] == "transcribing" and p:
+            # Count down smoothly between progress reports.
+            left = (p[1] - p[0]) / speed - (time.time() - act["since"] - p[2])
+        elif act["step"] == "transcribing":
+            left = None if this is None else this / speed - (time.time() - act["since"])
+        elif act["step"] == "reading file":
+            left = None if this is None else this / speed
+        else:
+            left = 0.0
+        if left is None:
+            return {}
+        total = max(left, 0.0)
+        out = {now_id: total}
+        if self.mode == "paused":
+            return out
+        # Late arrivals join the next round, which goes newest first.
+        waiting = [(i, q) for i, q in queue if i != now_id]
+        waiting.sort(key=lambda x: (x[1]["late"], -x[1]["published"] if x[1]["late"] else 0))
+        for ep_id, q in waiting:
+            if q["audio"] is None:
+                break
+            total += q["audio"] / speed
+            out[ep_id] = total
+        return out
+
+    def episode_arrived(self) -> None:
+        """Called when Audiobookshelf says an episode was downloaded. Lists it
+        as waiting now, since the main loop may be transcribing for a while."""
+        try:
+            if self.mode != "paused":
+                self.collect(self.cfg.library_ids or self.abs.podcast_library_ids(), only_unseen=True)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("couldn't list the new episode yet, will retry at the next check: %s",
+                        explain(exc, self.abs_url))
+        finally:
+            self.wake.set()
 
     # ---- loop ----
     def run_forever(self) -> None:
@@ -294,14 +407,29 @@ class Runner:
         self.prune_backups()
         library_ids = self.cfg.library_ids or self.abs.podcast_library_ids()
         self.apply_podcast_defaults(library_ids)
+        todo = self.collect(library_ids)
+        if not todo:
+            return
+        self.work_through(todo)
+
+    def collect(self, library_ids: list[str], only_unseen: bool = False) -> list[dict]:
+        """The episodes that need processing, recorded as waiting. With
+        only_unseen, episodes already on record are left untouched, so this is
+        safe to call while the main loop is working on one of them."""
+        with self.scan_lock:
+            return self._collect(library_ids, only_unseen)
+
+    def _collect(self, library_ids: list[str], only_unseen: bool) -> list[dict]:
         cutoff = time.time() - self.cfg.max_episode_age_days * 86400
         excluded = self.excluded()
-        todo = []
+        todo, queue, listening = [], {}, None
         for lib in library_ids:
             for ep in self.abs.recent_episodes(lib):
                 if not ep.get("audioFile"):
                     continue
                 prev = self.state.get(ep["id"])
+                if prev and only_unseen:
+                    continue
                 queued = bool(prev and prev["status"] == "queued")
                 added = (ep.get("addedAt") or 0) / 1000
                 if prev and not prev["podcast"]:
@@ -312,9 +440,17 @@ class Runner:
                         podcast=((ep.get("podcast") or {}).get("metadata") or {}).get("title", ""),
                         path=self.cfg.to_local_path(ep["audioFile"]["metadata"]["path"]), added_at=added)
                 if not queued and (added < cutoff or (prev and prev["status"] in
-                                                      ("done", "no_ads", "dry_run", "skipped_started",
+                                                      ("done", "no_ads", "dry_run", "skipped_finished",
                                                        "gave_up", "restored"))):
                     continue
+                if prev and prev["status"] == "skipped_started":
+                    # Skipped earlier, but the setting or the listening may have changed.
+                    if self.started_policy == "skip":
+                        continue
+                    if listening is None:
+                        listening = self.abs.listening()
+                    if self.why_skip(ep["id"], listening, prev["ads"][0][0] if prev["ads"] else None) == "skipped_started":
+                        continue
                 if prev and prev["attempts"] >= self.cfg.max_attempts:
                     if prev["status"] != "gave_up":
                         self.state.record(ep["id"], "gave_up")
@@ -322,22 +458,37 @@ class Runner:
                 podcast = ((ep.get("podcast") or {}).get("metadata") or {}).get("title", "")
                 if podcast.lower() in excluded:
                     continue
+                length = ep["audioFile"].get("duration")
+                self._enqueue(queue, ep["id"], length, self._chapters(ep), ep.get("publishedAt"), only_unseen)
                 self.state.record(
                     ep["id"], "queued" if not prev or prev["status"] != "failed" else "failed",
+                    **({"duration": length} if length else {}),
                     item_id=ep["libraryItemId"], title=ep.get("title", ep["id"]), podcast=podcast,
                     path=self.cfg.to_local_path(ep["audioFile"]["metadata"]["path"]), added_at=added)
                 todo.append(ep)
-        if not todo:
-            return
-        started = self.abs.started_episode_ids()
+        if only_unseen:
+            self.queue.update(queue)
+        else:
+            self.queue = queue
+        return todo
+
+    @staticmethod
+    def _chapters(ep: dict) -> list[media.Chapter]:
+        return [media.Chapter(float(c["start"]), float(c["end"]), c.get("title", ""))
+                for c in ep.get("chapters") or [] if None not in (c.get("start"), c.get("end"))]
+
+    def work_through(self, todo: list[dict]) -> None:
+        listening = self.abs.listening()
         for ep in todo:
             if self.mode == "paused":
                 log.info("paused; stopping this round")
                 return
             title = ep.get("title", ep["id"])
-            if ep["id"] in started:
-                log.info("skipping '%s': someone has already started it", title)
-                self.state.record(ep["id"], "skipped_started")
+            skip = self.why_skip(ep["id"], listening)
+            if skip:
+                log.info("skipping '%s': someone has already %s it", title, skip.removeprefix("skipped_"))
+                self.state.record(ep["id"], skip)
+                self.queue.pop(ep["id"], None)
                 continue
             try:
                 with self.file_lock:
@@ -345,21 +496,27 @@ class Runner:
             except Exception as exc:  # noqa: BLE001
                 log.exception("failed on '%s'", title)
                 self.state.record(ep["id"], "failed", error=str(exc), count_attempt=True)
+            else:
+                self._force(ep["id"], False)
+            finally:
+                self.queue.pop(ep["id"], None)
 
     def process(self, ep: dict) -> None:
         cfg = self.cfg
         ep_id, item_id, title = ep["id"], ep["libraryItemId"], ep.get("title", ep["id"])
         path = cfg.to_local_path(ep["audioFile"]["metadata"]["path"])
-        self._busy("working", title, "reading file")
+        self._busy("working", title, "reading file", ep_id)
         if not os.path.exists(path):
             raise FileNotFoundError(
                 f"{path} not found. Mount the podcast folder at the same path Audiobookshelf "
                 "uses, or set ABS_PATH_PREFIX / LOCAL_PATH_PREFIX.")
 
-        extra = [media.Chapter(float(c["start"]), float(c["end"]), c.get("title", ""))
-                 for c in ep.get("chapters") or []]
+        self.progress = None
         ads, method, duration, chapters, segments = find_ads(
-            path, ep_id, cfg, extra, label=title, on_step=lambda s: self._busy("working", title, s))
+            path, ep_id, cfg, self._chapters(ep), label=title,
+            on_step=lambda s: self._busy("working", title, s, ep_id), on_progress=self._on_progress)
+        if self.progress and duration >= 300:  # short ones say little about the usual speed
+            self.state.set_setting("transcribe_speed", self.progress[0] / max(self.progress[2], 1))
         action, speed = self.action, self.speed
         # Never re-encode a file we can't re-encode; cutting always works.
         if action == "speed" and Path(path).suffix.lower() not in media.ENCODERS:
@@ -379,12 +536,13 @@ class Runner:
             return
 
         # Listening may have started while we were transcribing.
-        if ep_id in self.abs.started_episode_ids():
-            log.info("skipping '%s': playback started during processing", title)
-            self.state.record(ep_id, "skipped_started", **details)
+        skip = self.why_skip(ep_id, self.abs.listening(), ads[0][0])
+        if skip:
+            log.info("not editing '%s': someone has already %s it", title, skip.removeprefix("skipped_"))
+            self.state.record(ep_id, skip, **details)
             return
 
-        self._busy("working", title, "cutting" if action == "cut" else "speeding up ads")
+        self._busy("working", title, "cutting" if action == "cut" else "speeding up ads", ep_id)
         backup = self.data / "backups" / f"{ep_id}{Path(path).suffix}"
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, backup)
@@ -420,7 +578,8 @@ class Runner:
         self._rescan(row["item_id"])
 
     def recheck(self, ep_id: str) -> None:
-        """Run detection again (restoring the original first if it was cut)."""
+        """Run detection again (restoring the original first if it was cut),
+        even if someone has started the episode: the user asked for it."""
         row = self.state.get(ep_id)
         if not row:
             raise ValueError("unknown episode")
@@ -430,6 +589,8 @@ class Runner:
             self._rescan(row["item_id"])
         self.state.record(ep_id, "queued", error="")
         self.state.reset_attempts(ep_id)
+        self._force(ep_id, True)
+        self._enqueue(self.queue, ep_id, row.get("duration"), published=(row.get("added_at") or 0) * 1000, late=True)
         log.info("queued '%s' to be checked again", row["title"])
         self.wake.set()
 

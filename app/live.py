@@ -84,7 +84,7 @@ class LiveListener:
         @sio.on("episode_added")
         def on_episode(ep=None, *_):
             log.info("Audiobookshelf downloaded '%s'", (ep or {}).get("title", "an episode"))
-            self._later(self.runner.wake.set)
+            self._later(self.runner.episode_arrived)
 
         @sio.on("item_added")
         def on_item(item=None, *_):

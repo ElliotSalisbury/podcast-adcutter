@@ -37,7 +37,11 @@ def create_app(runner, ring) -> Flask:
             "mode": runner.mode,
             "action": runner.action,
             "speed": runner.speed,
+            "started_episodes": runner.started_policy,
             "activity": runner.activity,
+            "progress": runner.progress[0] / runner.progress[1]
+            if runner.activity.get("step") == "transcribing" and runner.progress and runner.progress[1] else None,
+            "eta": runner.estimates(),
             "last_poll": runner.last_poll,
             "next_poll": runner.next_poll,
             "last_error": runner.last_error,
@@ -148,6 +152,15 @@ def create_app(runner, ring) -> Flask:
         except (ValueError, TypeError):
             return fail("action must be cut or speed, and speed between 1 and 10")
         return ok(action=runner.action, speed=runner.speed)
+
+    @app.post("/api/started-episodes")
+    def started_episodes():
+        body = request.get_json(silent=True) or {}
+        try:
+            runner.set_started_policy(body.get("policy", ""))
+        except ValueError:
+            return fail("policy must be process, safe or skip")
+        return ok(started_episodes=runner.started_policy)
 
     @app.post("/api/episodes/<ep_id>/restore")
     def restore(ep_id):

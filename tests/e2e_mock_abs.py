@@ -142,7 +142,7 @@ def main():
     def cfg(dry):
         return Config(abs_url=f"http://127.0.0.1:{srv.server_port}", abs_token="test-token",
                       abs_path_prefix="/abs-podcasts", local_path_prefix=PODCASTS,
-                      dry_run=dry, data_dir=data, poll_interval_seconds=1)
+                      dry_run=dry, started_episodes="skip", data_dir=data, poll_interval_seconds=1)
 
     # 1. Dry run: detects, touches nothing.
     r = Runner(cfg(True))

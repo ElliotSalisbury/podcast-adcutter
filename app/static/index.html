@@ -48,6 +48,7 @@
   .settings .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
   .settings label.check { display: flex; gap: 8px; align-items: center; font-weight: 600; }
   .settings label.check input { width: auto; }
+  .settings .opt .hint { margin: 2px 0 0 25px; }
   .settings select { font: inherit; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--line);
                      background: var(--bg); color: inherit; width: 100%; }
   .pdgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0 14px; }
@@ -81,7 +82,7 @@
           white-space: nowrap; background: var(--neutral-soft); color: var(--muted); }
   .pill.done { background: var(--ok-soft); color: var(--ok); }
   .pill.dry_run, .pill.queued, .pill.working { background: var(--accent-soft); color: var(--accent); }
-  .pill.skipped_started, .pill.restored { background: var(--warn-soft); color: var(--warn); }
+  .pill.skipped_started, .pill.skipped_finished, .pill.restored { background: var(--warn-soft); color: var(--warn); }
   .pill.failed, .pill.gave_up { background: var(--bad-soft); color: var(--bad); }
   .empty { color: var(--muted); padding: 30px; text-align: center; }
   pre.log { margin: 0; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap;
@@ -205,13 +206,23 @@
     <div class="hint">As this container sees it. Include any sub-path, e.g. <code>/audiobookshelf</code>. On the same Docker network you can use the container name: <code>http://audiobookshelf/audiobookshelf</code> (port 80 inside Docker).</div>
     <label for="cToken">API key</label>
     <input id="cToken" type="password" autocomplete="new-password" spellcheck="false">
-    <div class="hint">For an <b>admin</b> user: Audiobookshelf → Settings → API Keys. Admin is needed to see everyone's listening progress, so episodes someone has started are left alone. The key is never shown again after saving.</div>
+    <div class="hint">For an <b>admin</b> user: Audiobookshelf → Settings → API Keys. Admin is needed to see everyone's listening progress, so it knows which episodes have been started or finished. The key is never shown again after saving.</div>
     <div class="row">
       <button id="cTest">Test</button>
       <button class="primary" id="cSave">Save</button>
       <span class="note" id="cSource"></span>
     </div>
     <div class="connstate" id="cState" hidden></div>
+
+    <h3 style="margin-top:28px">Episodes already started</h3>
+    <div class="note">What to do when someone is partway through an episode that has ads. Finished episodes are always left alone. Changes are saved straight away.</div>
+    <div id="started" role="radiogroup" aria-label="Episodes already started">
+      <div class="opt"><label class="check"><input type="radio" name="started" value="process"> Process anyway</label>
+        <div class="hint">Their place can move by up to the time saved, and an episode that is playing at that moment may jump ahead.</div></div>
+      <div class="opt"><label class="check"><input type="radio" name="started" value="safe"> Only when nobody's place would move</label>
+        <div class="hint">Waits until they haven't listened for 10 minutes and are still before the first ad. Otherwise the ads stay in.</div></div>
+      <div class="opt"><label class="check"><input type="radio" name="started" value="skip"> Leave them alone</label></div>
+    </div>
 
     <h3 style="margin-top:28px">New podcasts</h3>
     <div class="note">When you subscribe to a podcast in Audiobookshelf (or Absorb), it gets these download settings within seconds while the status above says Live (otherwise at the next check), and its latest episodes are downloaded. Each podcast is set up once: changes you make to it in Audiobookshelf afterwards are kept.</div>
@@ -254,17 +265,41 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 const STATUS = {
   done: "Cut", no_ads: "No ads", dry_run: "Dry run", queued: "Waiting", skipped_started: "Skipped: started",
+  skipped_finished: "Skipped: finished",
   failed: "Failed", gave_up: "Gave up", restored: "Restored",
 };
 let current = null;  // episode open in the drawer
 let status = {};     // latest /api/status
 
+// What the service is doing to this episode right now, if it's the one being worked on.
+function stepNow(r) {
+  const a = status.activity || {};
+  if (a.state !== "working" || a.episode_id !== r.episode_id || !["queued", "failed"].includes(r.status)) return "";
+  return a.step ? a.step[0].toUpperCase() + a.step.slice(1) : "Working";
+}
+function pill(r) {
+  const step = stepNow(r);
+  return `<span class="pill ${step ? "working" : esc(r.status)}">${esc(step || statusLabel(r))}</span>`;
+}
+function about(sec) {
+  const m = Math.round(sec / 60);
+  if (m < 1) return "under a minute";
+  return "about " + (m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m`);
+}
+function etaNote(r) {
+  const sec = (status.eta || {})[r.episode_id];
+  if (sec === undefined || !["queued", "failed"].includes(r.status)) return "";
+  return `Ready in ${about(sec)}`;
+}
+// How long the episode is now, after any ads were cut or sped up.
+function lengthOf(r) { return r.duration ? r.duration - (r.status === "done" ? r.removed_seconds || 0 : 0) : 0; }
 function statusLabel(r) {
   if (r.status === "done" && r.action === "speed") return "Sped up";
   if (r.status === "dry_run" && r.action === "speed") return "Dry run (speed up)";
   return STATUS[r.status] || r.status;
 }
 function retryNote(r) {
+  if (stepNow(r) || etaNote(r)) return "";
   if (r.status === "failed") {
     const next = status.next_poll ? ` in ${dur(Math.max(0, status.next_poll - status.now))}` : "";
     return `Attempt ${r.attempts} of ${status.max_attempts || 3}. Tries again at the next check${next}.`;
@@ -316,6 +351,7 @@ async function loadStatus() {
     sp.value = String(s.speed);
   }
   sp.disabled = s.action !== "speed";
+  document.querySelectorAll("#started input").forEach(i => i.checked = i.value === s.started_episodes);
   const a = s.activity || {};
   const dot = $("#actDot");
   dot.className = "dot" + (a.state === "working" || a.state === "checking" ? " live" : "") + (s.last_error ? " err" : "");
@@ -323,6 +359,9 @@ async function loadStatus() {
   if (a.state === "working") {
     main = `${a.step ? a.step[0].toUpperCase() + a.step.slice(1) : "Working on"}: ${esc(a.episode)}`;
     sub = `for ${dur(s.now - a.since)}`;
+    if (s.progress != null) sub += ` · ${Math.floor(s.progress * 100)}% done`;
+    const left = (s.eta || {})[a.episode_id];
+    if (left !== undefined) sub += ` · ready in ${about(left)}`;
   } else if (a.state === "checking") {
     main = "Checking Audiobookshelf for new episodes…";
   } else if (s.mode === "paused") {
@@ -357,9 +396,10 @@ async function loadEpisodes() {
   }
   tb.innerHTML = rows.map(r => `
     <tr class="click" data-id="${esc(r.episode_id)}">
-      <td><div>${esc(r.title)}</div><div class="show">${esc(r.podcast)}</div></td>
-      <td><span class="pill ${esc(r.status)}">${esc(statusLabel(r))}</span>
-          ${r.status === "failed" || r.status === "gave_up" ? `<div class="show" title="${esc(r.error)}">${esc(retryNote(r))}</div>` : ""}</td>
+      <td><div>${esc(r.title)}</div><div class="show">${esc(r.podcast)}${lengthOf(r) ? ` · ${dur(lengthOf(r))}` : ""}</div></td>
+      <td>${pill(r)}
+          ${etaNote(r) ? `<div class="show">${esc(etaNote(r))}</div>` : ""}
+          ${retryNote(r) ? `<div class="show" title="${esc(r.error)}">${esc(retryNote(r))}</div>` : ""}</td>
       <td>${r.method ? esc(r.method === "chapters" ? "Chapters" : "Transcript") : ""}</td>
       <td class="num">${r.status === "done" || r.status === "dry_run" ? (r.status === "dry_run" ? "would save " : "") + dur(r.removed_seconds) + (r.action === "speed" ? ` <span class="show">(${r.speed}×)</span>` : "") : ""}</td>
       <td class="num show">${ago(r.added_at || r.updated_at)}</td>
@@ -373,11 +413,12 @@ async function openEpisode(id) {
   $("#dTitle").textContent = r.title;
   $("#dShow").textContent = r.podcast || "";
   const cut = r.status === "done";
+  const skipped = r.status === "skipped_started" || r.status === "skipped_finished";
   const sped = r.action === "speed" && r.speed > 1;
   const frac = sped ? 1 - 1 / r.speed : 1;  // share of each ad that disappears
   const ads = r.ads || [];
   let html = `<dl class="facts">
-      <dt>Status</dt><dd><span class="pill ${esc(r.status)}">${esc(statusLabel(r))}</span></dd>
+      <dt>Status</dt><dd>${pill(r)}${etaNote(r) ? ` <span class="note">${esc(etaNote(r))}</span>` : ""}</dd>
       ${r.method ? `<dt>Found via</dt><dd>${r.method === "chapters" ? "Ad chapters in the file" : "Transcript"}</dd>` : ""}
       ${ads.length && (cut || r.status === "dry_run") ? `<dt>Ads</dt><dd>${sped ? `Played at ${r.speed}× (pitch unchanged)` : "Removed"}${cut ? "" : " (dry run: not done)"}</dd>` : ""}
       ${r.duration ? `<dt>Length</dt><dd>${clock(r.duration)}${cut ? ` → ${clock(r.duration - r.removed_seconds)}` : ""}</dd>` : ""}
@@ -415,9 +456,9 @@ async function openEpisode(id) {
   }
   html += `<div class="actions">
       ${cut ? `<button class="danger" id="restore" ${r.has_backup ? "" : "disabled"}>Restore original</button>` : ""}
-      <button id="recheck">Check again</button>
+      <button id="recheck">${skipped ? "Process anyway" : "Check again"}</button>
     </div>
-    <p class="note">${cut ? "Restore puts the original file back and leaves this episode alone from then on. " : ""}Check again runs detection on this episode at the next opportunity${cut ? ", starting from the original file" : ""}.</p>
+    <p class="note">${skipped ? `Left alone because someone has already ${r.status === "skipped_finished" ? "finished" : "started"} it. Process anyway edits it regardless; if someone is partway through, their place may move.` : (cut ? "Restore puts the original file back and leaves this episode alone from then on. " : "") + `Check again runs detection on this episode at the next opportunity${cut ? ", starting from the original file" : ""}, even if someone has started it.`}</p>
     <div class="tx" id="tx"><div class="bar"><h3>Transcript</h3></div><p class="note">Loading…</p></div>`;
   $("#dBody").innerHTML = html;
   loadTranscript(r);
@@ -447,7 +488,7 @@ async function loadTranscript(r) {
   if (!segs || !segs.length) {
     box.querySelector(".note").textContent = r.method === "chapters"
       ? "No transcript: the ads were found from chapter markers, so the episode was never transcribed."
-      : r.status === "queued" ? "Not transcribed yet." : "No transcript saved for this episode.";
+      : r.status === "queued" ? (stepNow(r) === "Transcribing" ? "Being transcribed now." : "Not transcribed yet.") : "No transcript saved for this episode.";
     return;
   }
   const ads = r.ads || [];
@@ -624,6 +665,11 @@ document.querySelectorAll("#action button").forEach(b => b.onclick = async () =>
     await api("/api/action", { action: b.dataset.action });
     toast(b.dataset.action === "cut" ? "New ads will be cut" : `New ads will play at ${$("#speed").value}×`); loadStatus();
   } catch (e) { toast(e.message); }
+});
+document.querySelectorAll("#started input").forEach(i => i.onchange = async () => {
+  try { await api("/api/started-episodes", { policy: i.value }); toast("Saved"); }
+  catch (e) { toast(e.message); }
+  loadStatus();
 });
 $("#speed").onchange = async (e) => {
   try { await api("/api/action", { action: "speed", speed: +e.target.value }); toast(`New ads will play at ${e.target.value}×`); loadStatus(); }

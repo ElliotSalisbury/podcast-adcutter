@@ -91,9 +91,10 @@ class AbsClient:
                 episodes.append(ep)
         return episodes
 
-    def started_episode_ids(self) -> set[str]:
-        """Episodes any user has started or finished. These are never cut,
-        so nobody's position jumps mid-listen."""
+    def listening(self) -> dict[str, dict]:
+        """Episodes any user has started or finished: {episode id: {position,
+        updated, partway}}. Position is the furthest anyone partway through has
+        got; partway is False if everyone who started it has finished it."""
         progress: list[dict] = []
         try:
             for u in self._get("/api/users").get("users", []):
@@ -101,11 +102,17 @@ class AbsClient:
         except requests.HTTPError:
             # Token isn't an admin's: only this user's progress is visible.
             progress = self._get("/api/me").get("mediaProgress", [])
-        return {
-            p["episodeId"]
-            for p in progress
-            if p.get("episodeId") and (p.get("isFinished") or (p.get("currentTime") or 0) > 5)
-        }
+        out: dict[str, dict] = {}
+        for p in progress:
+            pos, finished = p.get("currentTime") or 0, bool(p.get("isFinished"))
+            if not p.get("episodeId") or not (finished or pos > 5):
+                continue
+            e = out.setdefault(p["episodeId"], {"position": 0.0, "updated": 0.0, "partway": False})
+            if not finished:
+                e["partway"] = True
+                e["position"] = max(e["position"], pos)
+                e["updated"] = max(e["updated"], (p.get("lastUpdate") or 0) / 1000)
+        return out
 
     def scan_item(self, item_id: str) -> None:
         r = self.s.post(f"{self.url}/api/items/{item_id}/scan", timeout=120)

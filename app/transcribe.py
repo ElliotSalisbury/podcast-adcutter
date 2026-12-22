@@ -63,7 +63,7 @@ def to_sentences(segments) -> list[Segment]:
 
 
 def transcribe(path: str, episode_id: str, model_name: str, language: str,
-               threads: int, data_dir: str) -> list[Segment]:
+               threads: int, data_dir: str, on_progress=lambda done, total: None) -> list[Segment]:
     cache = Path(data_dir) / "transcripts" / f"{episode_id}.json"
     if cache.exists():
         return [Segment(**s) for s in json.loads(cache.read_text(encoding="utf-8"))]
@@ -78,7 +78,13 @@ def transcribe(path: str, episode_id: str, model_name: str, language: str,
         condition_on_previous_text=False,  # avoids runaway repetition on long files
         word_timestamps=True,             # so cuts land on sentence edges, not Whisper's chunks
     )
-    out = to_sentences(segments)
+
+    def watched():
+        for seg in segments:  # Whisper works as we read, so this follows its progress
+            on_progress(seg.end, info.duration)
+            yield seg
+
+    out = to_sentences(watched())
     took = time.time() - t0
     log.info("transcribed %.0f min of audio in %.0f min (%.1fx real time)",
              info.duration / 60, took / 60, info.duration / max(took, 1))

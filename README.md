@@ -41,7 +41,12 @@ once, so changes you make to one afterwards (say, keeping every episode of a
 favourite) are kept. Change the numbers, or turn this off, on the Settings tab.
 This also happens in dry run, since it doesn't touch any episode files.
 
-**Never touched:** episodes anyone has started or finished (so nobody's place jumps),
+**Episodes someone is partway through** are processed anyway, so their place can move by
+up to the time saved. On the Settings tab you can change this to "only when nobody's place
+would move" (stopped for 10 minutes and still before the first ad) or "leave them alone".
+**Process anyway** on a skipped episode overrides the setting for that one.
+
+**Never touched automatically:** episodes that everyone who started them has finished,
 episodes older than `MAX_EPISODE_AGE_DAYS`, and shows listed in `EXCLUDE_PODCASTS`.
 
 ## Web UI
@@ -94,8 +99,7 @@ limited to 1.5 cores a 68-minute MP3 took 48 seconds; expect a few minutes per
 hour of audio on a NAS Celeron (not yet measured there). Cutting takes seconds.
 
 Because of this delay, an episode can be played (or downloaded to your phone by
-your app) before it has been cleaned. Those copies keep their ads; an episode
-someone has started is then left alone.
+your app) before it has been cleaned. Copies on your phone keep their ads.
 
 **Memory:** many 2-core NAS models ship with 2 GB. The container uses roughly 500 MB for a
 1-hour episode, more for long ones (decoded audio is about 230 MB per hour). If
@@ -194,6 +198,7 @@ All settings are in `.env.example`, with comments. The useful ones:
 | `AD_ACTION` | `cut` | `cut` removes ads; `speed` keeps them but plays them faster |
 | `AD_SPEED` | 3 | How much faster ads play with `AD_ACTION=speed` (1–10) |
 | `MAX_EPISODE_AGE_DAYS` | 3 | Ignore episodes added before this |
+| `STARTED_EPISODES` | `process` | Episodes someone is partway through: `process`, `safe` (only when their place wouldn't move) or `skip` |
 | `LIVE_UPDATES` | `true` | Keep a live connection to Audiobookshelf; `false` only checks every `POLL_INTERVAL_MINUTES` |
 | `NEW_PODCAST_DEFAULTS` | `true` | Give newly added podcasts the download settings below |
 | `NEW_PODCAST_DOWNLOAD` / `NEW_PODCAST_KEEP` / `NEW_PODCAST_HOUR` | 3 / 3 / 6 | Episodes to download, episodes to keep (0 = all), hour of the daily check |

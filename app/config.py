@@ -41,6 +41,9 @@ class Config:
     dry_run: bool = False
     ad_action: str = "cut"   # "cut" removes ads; "speed" plays them faster
     ad_speed: float = 3.0
+    # Episodes someone is partway through: "process" anyway, only when "safe"
+    # (their place wouldn't move), or "skip".
+    started_episodes: str = "process"
 
     # Download settings given to each podcast newly added to Audiobookshelf.
     new_podcast_defaults: bool = True
@@ -84,6 +87,7 @@ class Config:
             dry_run=_bool("DRY_RUN", False),
             ad_action=os.getenv("AD_ACTION", "cut").strip().lower(),
             ad_speed=float(os.getenv("AD_SPEED", "3")),
+            started_episodes=os.getenv("STARTED_EPISODES", "process").strip().lower(),
             new_podcast_defaults=_bool("NEW_PODCAST_DEFAULTS", True),
             new_podcast_hour=int(os.getenv("NEW_PODCAST_HOUR", "6")),
             new_podcast_download=int(os.getenv("NEW_PODCAST_DOWNLOAD", "3")),
